@@ -1,0 +1,261 @@
+<?xml version="1.0" ?>
+<!-- Generado por generar_pasillo_cajas.py: no editar a mano. -->
+<sdf version="1.6">
+  <world name="pasillo_cajas">
+    <physics type="ode">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
+    <plugin filename="gz-sim-scene-broadcaster-system"
+            name="gz::sim::systems::SceneBroadcaster"/>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+    <scene>
+      <shadows>false</shadows>
+      <ambient>0.4 0.4 0.4 1</ambient>
+      <background>1 1 1 1</background>
+      <grid>false</grid>
+    </scene>
+    <include>
+      <uri>model://sun</uri>
+    </include>
+    <model name="piso">
+      <static>1</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>10 4</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>10 4</size></plane></geometry>
+          <material>
+            <ambient>0.76 0.6 0.42 1</ambient>
+            <diffuse>0.76 0.6 0.42 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <pose>2.5 0 0 0 0 0</pose>
+    </model>
+    <model name="pasillo">
+      <static>1</static>
+      <link name='pared_norte'>
+        <pose>2.5 0.5 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>6.2 0.1 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>6.2 0.1 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='pared_sur'>
+        <pose>2.5 -0.5 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>6.2 0.1 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>6.2 0.1 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='pared_oeste'>
+        <pose>-0.55 0.0 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.1 1.1 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.1 1.1 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='pared_este'>
+        <pose>5.55 0.0 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.1 1.1 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.1 1.1 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='punta_pared'>
+        <pose>4.0 0.25 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.1 0.4 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.1 0.4 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='saliente_n1'>
+        <pose>0.0 0.41 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='saliente_n2'>
+        <pose>2.5 0.41 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='saliente_s1'>
+        <pose>0.5 -0.41 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='saliente_s2'>
+        <pose>3.6 -0.41 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='saliente_s3'>
+        <pose>5.0 -0.41 0.25 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.2 0.08 0.5</size></box></geometry>
+          <material>
+            <ambient>0.55 0.35 0.2 1</ambient>
+            <diffuse>0.55 0.35 0.2 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="marcas_color">
+      <static>1</static>
+      <link name='cuadrado_azul_1'>
+        <pose>1.0 0.17 0.15 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+          <material>
+            <ambient>0.05 0.05 0.8 1</ambient>
+            <diffuse>0.05 0.05 0.8 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='cuadrado_azul_2'>
+        <pose>2.0 -0.23 0.15 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+          <material>
+            <ambient>0.05 0.05 0.8 1</ambient>
+            <diffuse>0.05 0.05 0.8 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='cuadrado_azul_3'>
+        <pose>3.0 0.05 0.15 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+          <material>
+            <ambient>0.05 0.05 0.8 1</ambient>
+            <diffuse>0.05 0.05 0.8 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='cuadrado_azul_4'>
+        <pose>4.4 -0.32 0.15 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+          <material>
+            <ambient>0.05 0.05 0.8 1</ambient>
+            <diffuse>0.05 0.05 0.8 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+      <link name='cuadrado_rojo_1'>
+        <pose>5.2 0.2 0.15 0 0 0</pose>
+        <collision name='collision'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry><box><size>0.25 0.25 0.3</size></box></geometry>
+          <material>
+            <ambient>0.8 0.05 0.05 1</ambient>
+            <diffuse>0.8 0.05 0.05 1</diffuse>
+            <specular>0.1 0.1 0.1 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

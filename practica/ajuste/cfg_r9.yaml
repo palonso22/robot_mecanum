@@ -1,0 +1,252 @@
+# r9 (2026-11-02): r7 como base más lo que funcionó en laberinto_puertas (4 corridas de 600/600).
+# Se llamó r8 en feature/mantener_objetivo; la cfg_r8 de jar/iteracion-2 es otra.
+# Se corre con NAV2=practica/ajuste/cfg_r9_nav2.yaml (robot_radius 0.12 en el costmap global:
+# con 0.15 y el error de AMCL Nav2 no planificaba por las puertas de 0.36-0.44 m).
+# Sobre r7:
+# - misión: esperar_decision, descartar_paso_sin_avance, radio_llegada_m, escapar_giro_frenado,
+#   paso.vel_m_s 0.12 y medir_huecos (sólo mide huecos con el LiDAR y los muestra en RViz);
+# - explorador: mantener_inspeccion, dudosos (seguir_dudosos y compañía), penalidad de paso,
+#   despeje_inspeccion_m 0.35;
+# - percepción: seguir_dudosos, candidatos.unir_candidatos y candidatos.descarte_por_mayoria.
+# En el código pero apagados: max_recuperaciones_nav, cruzar_huecos, medir_antes_de_descartar
+# (ver los comentarios de cada uno). Pendientes: r9 (practica/ajuste/README.md).
+#
+# De cfg_r7:
+# r7: cfg_r6 de Esteban (velocidades de r5, ancho_minimo_creible_m, no_repetir_tapon,
+# liberar_tapones_al_volver, reportar_candidatos_lidar) más lo de jar/iteracion-2
+# (planificar_zonas, no_rojo_por_pixeles, alejar_rojo_cortado), sobre el params.yaml actual.
+# Mismos valores que cfg_equipo.yaml. Se corre con NAV2=practica/ajuste/cfg_r7_nav2.yaml.
+# Parámetros de los nodos propios (reglamento §9.1, ADR-0002).
+#
+# Acá solo van valores GENERALES: umbrales, ganancias, límites de velocidad,
+# rangos de color. Nada que dependa del mapa de la competencia. El CI
+# (tools/verificar_params.py) rechaza nombres con victim/coord/spawn/waypoint/posicion_
+# y listas de 4 números o más. Es lo único que se puede tocar después del cierre de
+# entregas: todo lo que haya que calibrar en la pista tiene que estar acá.
+# La cantidad de víctimas NO va acá: llega por el launch (victimas:=N).
+
+supervisor:
+  ros__parameters:
+    frecuencia_hz: 20.0
+    duracion_corrida_s: 600.0
+    vel_lineal_max: 0.4          # m/s
+    vel_lateral_max: 0.25         # m/s
+    vel_angular_max: 1.5         # rad/s
+    acel_lineal_max: 1.00         # m/s²
+    acel_angular_max: 3.00        # rad/s²
+    vencimiento_s: 0.5
+    medio_largo_m: 0.16           # rectángulo real del robot (URDF 0.30 × 0.20, más ruedas)
+    medio_ancho_m: 0.11
+    margen_m: 0.02
+    distancia_freno_m: 0.03
+    distancia_lenta_m: 0.12
+
+mision:
+  ros__parameters:
+    # De r9 (ver README): esperar_decision, descartar_paso_sin_avance.
+    esperar_decision: true        # en una inspección, quieto mirando hasta que se decida
+    espera_max_decision_s: 4.0
+    descartar_paso_sin_avance: true   # paso angosto que "cruza" sin avanzar: se descarta el goal
+    # Apagado: con 1 cortaba el goal en la limpieza del costmap, la recuperación que destraba
+    # (laberinto_puertas_cfg_r8_1937: los 12 goals de E y el poste de C-D).
+    max_recuperaciones_nav: 0
+    # Huecos medidos con el LiDAR (huecos.py): sólo se miden y se publican en /jar/huecos
+    # (RViz) y en el log; la misión todavía no los usa.
+    medir_huecos: true
+    # Cruzar por los huecos medidos (maquina_mision.py): trabado, con Nav2 sin camino o antes
+    # de tapar uno imposible, si hay un hueco pasable a menos de distancia_max_hueco_m con el
+    # goal del otro lado, lo cruza el paso angosto con un plan propio. Necesita medir_huecos.
+    # Apagado (2026-11-02, laberinto_puertas_cfg_r8_2_2119): volviendo, eligió la puerta de B,
+    # que no hacía falta (el lado se mira con la recta del hueco infinita), y el plan recto rozó
+    # la caja. Con robot_radius 0.12 Nav2 ya pasa las puertas solo (prueba3: 600, sin usarlo).
+    cruzar_huecos: false
+    distancia_max_hueco_m: 1.2
+    # Antes de descartar un goal sin camino, va a mirar la puerta cerrada del camino (mapa
+    # estático + costmap global) desde antes_cuello_m y recién ahí cruza o descarta.
+    medir_antes_de_descartar: false
+    antes_cuello_m: 0.6
+    espera_medicion_s: 2.0
+    # Trabado o con un paso angosto que no avanzó a menos de esto del goal: alcanzado (a
+    # orientarse) en vez de descartarlo (0: apagado).
+    radio_llegada_m: 0.35
+    # Nav2 pide girar y el supervisor no lo deja, con el robot quieto, tanto tiempo: escapa sin
+    # soltar el goal (con robot_radius 0.12 Nav2 deja el robot donde no puede girar).
+    escapar_giro_frenado: true
+    tiempo_giro_frenado_s: 2.0
+    giro_max_huecos: 0.3          # rad/s: girando más rápido no se mide (scan torcido)
+    huecos:
+      ancho_robot_m: 0.22
+      margen_m: 0.04              # por lado: pasable con 0.30 m o más
+      alcance_m: 2.0              # bordes más lejos no se miden
+      profundidad_min_m: 0.30     # detrás del hueco tiene que haber lugar
+      cuantil: 0.25               # de las últimas mediciones: de costado mide de más
+    frecuencia_hz: 10.0
+    pausa_inspeccion_s: 1.0
+    radio_union_objetivo_m: 0.35
+    duracion_s: 600.0
+    vel_giro_localizacion: 0.9
+    giro_localizacion_rad: 6.3
+    tiempo_max_localizacion_s: 15.0
+    tolerancia_orientacion_rad: 0.25
+    ganancia_giro: 2.5
+    vel_giro_max: 1.2
+    tiempo_max_orientacion_s: 8.0
+    tiempo_max_goal_s: 60.0
+    tiempo_inmovil_s: 20.0
+    vel_giro_desatasco: 0.6
+    tiempo_desatasco_s: 3.0
+    radio_descarte_m: 0.3
+    vel_media_regreso: 0.15
+    factor_camino: 1.5
+    margen_regreso_s: 30.0
+    margen_final_s: 10.0
+    intentos_regreso: 4           # cada fallo con algo cerca escapa antes de reintentar
+    distancia_max_ajuste_m: 0.5
+    tolerancia_ajuste_m: 0.05
+    ganancia_ajuste: 1.0
+    vel_ajuste_max: 0.10
+    tiempo_max_ajuste_s: 12.0
+    umbral_quieto_lineal: 0.02
+    distancia_escape_m: 0.30      # si Nav2 falla con algo a menos de esto, alejarse antes de seguir
+    vel_escape: 0.08
+    tiempo_max_escape_s: 4.0
+    medio_largo_robot_m: 0.16     # puntos del LiDAR adentro del chasis = rebotes propios
+    medio_ancho_robot_m: 0.11
+    margen_m: 0.02                # = supervisor: el escape va hacia donde el supervisor deja pasar
+    periodo_limpieza_costmap_s: 4.0   # el global acumula las cajas corridas por AMCL (ADR-0004)
+    tiempo_sin_moverse_s: 30.0    # quieto tanto (explorando o volviendo): corta y escapa (juez: 60)
+    vel_giro_escape: 0.3          # rad/s: el escape gira si quedó cruzado en un hueco
+    margen_giro_m: 0.005          # = supervisor: para ver si girar abre lugar
+    # Huecos angostos (ADR-0008), según el ancho que mide el LiDAR a lo largo del plan:
+    # < ancho_imposible_m se tapa y se busca otro camino; < ancho_min_hueco_m, maniobra.
+    usar_paso_angosto: true
+    ancho_minimo_creible_m: 0.20
+    no_repetir_tapon: true
+    liberar_tapones_al_volver: true
+    ancho_imposible_m: 0.34
+    ancho_min_hueco_m: 0.45
+    distancia_inicio_paso_m: 0.6
+    tiempo_trabado_paso_s: 5.0    # quieto con un goal y algo cerca: hueco angosto
+    distancia_paso_m: 0.40
+    tiempo_max_paso_s: 40.0
+    tiempo_sin_progreso_paso_s: 15.0
+    avance_paso_m: 0.7            # de plan dejado atrás para devolverle el goal a Nav2
+    intentos_paso: 3
+    avance_fallido_m: 0.10        # abandonada con menos avance: el lugar se marca y se tapa
+    radio_lugar_fallido_m: 0.40
+    tapon_hasta_m: 0.8
+    tapon_antes_m: 0.15
+    tapon_medio_ancho_m: 0.15
+    paso:                         # la maniobra en sí (paso_angosto.py, ConfigPaso)
+      vel_m_s: 0.12               # r9 (antes 0.08): las maniobras eran ~la mitad de la corrida
+      adelanto_m: 0.25            # punto del plan hacia el que se avanza
+      vel_centrado_max: 0.05
+      vel_giro_max: 0.4
+      margen_giro_m: 0.01
+      hueco_min_m: 0.08           # > distancia_freno_m del supervisor (0.06)
+      margen_supervisor_m: 0.02   # = margen_m del supervisor
+
+explorador:
+  ros__parameters:
+    # De r9: mantener_inspeccion, dudosos (inspecciones.py) y penalidad de paso.
+    mantener_inspeccion: true     # la pose de una inspección se mantiene mientras sirva
+    seguir_dudosos: true          # visita sin votos no gasta el intento; dudosos al final
+    visitas_sin_voto_max: 2
+    descarte_lejos_m: 1.0
+    descartes_lejos_max: 1        # 1: todo descarte gasta el intento (con 3 insistía)
+    dudoso_de_paso_m: 1.0         # dudoso a menos del robot: se mira de paso, una vez
+    despeje_amplio_m: 0.22        # inspección sólo por un hueco angosto: cuesta 3 m de más
+    penalidad_paso_m: 3.0
+    despeje_inspeccion_m: 0.35   # pose de inspección: tan lejos de obstáculos (0.25: como antes)
+    resolucion_gruesa_m: 0.10
+    alcance_camara_m: 1.5         # <= alcance_deteccion_m de percepción: más lejos el piso
+                                  # quedaba "visto" sin que se pudiera detectar una caja
+    fov_camara_rad: 1.0           # se reemplaza con el de camera_info
+    giro_max_marcado: 0.4
+    despeje_min_m: 0.10           # por dónde se puede pasar (grilla gruesa)
+    despeje_goal_m: 0.35          # dónde puede quedar un goal: lejos de las paredes
+    separacion_candidatos_m: 0.30
+    costo_distancia: 30.0         # celdas de 10 cm sin ver por metro de camino
+    ganancia_minima: 15.0         # no ir a un lugar para ver menos de 0.15 m² de piso
+    radio_local_m: 1.5            # terminar lo que queda a menos de esto antes de irse
+    ganancia_local: 10.0          # lo que cuenta como "queda algo" cerca
+    fraccion_local: 0.5           # y sólo si vale >= esta fracción de lo mejor disponible: si
+                                  # no, una sala entera a un paso perdía contra migajas cercanas
+    radio_descarte_m: 0.30
+    # Rojo cortado por el borde de la imagen (percepción): la caja está demasiado cerca para
+    # ubicarla; se la vuelve a mirar desde este rango, con un intento más. Apagado: como antes.
+    alejar_rojo_cortado: true
+    inspeccion_lejos_min_m: 1.0
+    inspeccion_lejos_max_m: 1.5
+    frecuencia_marcado_hz: 5.0
+    frecuencia_goal_hz: 1.0
+    # Planificación por zonas (jar_exploracion/zonas.py): el goal sale de la zona sin ver que
+    # minimiza el tiempo esperado hasta encontrar las víctimas que faltan, en vez del greedy por
+    # goal (radio_local/fraccion_local). Apagado: el comportamiento de antes.
+    planificar_zonas: true
+    zonas:
+      vel_m_s: 0.15               # velocidad media para estimar los viajes entre zonas
+      cobertura_m2_s: 0.15        # m² de piso que se ven por segundo dentro de una zona
+      celdas_min: 20              # zonas más chicas (0.2 m²) no se planifican
+      max_zonas: 7                # las más pesadas; se prueban todos los órdenes (7! = 5040)
+      histeresis: 0.1             # seguir con la zona actual si el plan nuevo no es 10 % mejor
+      peso_posible: 100.0         # celdas que suma un objeto "posible" a su zona
+
+percepcion:
+  ros__parameters:
+    seguir_dudosos: true          # de r9: publica al votar y ofrece los dudosos al cierre
+    reportar_candidatos_lidar: true
+    # Rojo en HSV de OpenCV (H de 0 a 179): dos rangos.
+    h_bajo_1: 0
+    h_alto_1: 10
+    h_bajo_2: 170
+    h_alto_2: 179
+    s_min: 120
+    v_min: 70
+    area_min_px: 150
+    margen_borde_px: 2
+    kernel_px: 3
+    profundidad_media_caja_m: 0.125   # media caja: de la cara vista al centro
+    alcance_deteccion_m: 1.6          # de lejos, un error de orientación chico corre la caja
+                                      # ~0.4 m (en práctica: una víctima reportada a 0.37 m, medio puntaje)
+    recorte_ventana: 0.15
+    salto_cluster_m: 0.15
+    puntos_min_lidar: 3
+    giro_max_deteccion: 0.4
+    desfase_max_scan_s: 0.3
+    fraccion_max_en_pared: 0.5
+    frecuencia_max_hz: 5.0
+    radio_union_m: 0.35
+    observaciones_min: 5
+    dispersion_max_m: 0.10
+    separacion_vistas_min_m: 0.0      # la inspección mira desde una sola pose; el objeto real lo da el LiDAR
+    observaciones_max: 60
+    # "No es rojo" si en la dirección del candidato no hay ningún píxel rojo (blobs del borde
+    # incluidos): vale a cualquier distancia de la inspección (0.5-1.6 m), no sólo a >= 0.7 m.
+    # Apagado: el comportamiento de antes (con la tolerancia de Nav2 el robot quedaba a 0.55 m
+    # del objeto y nunca votaba).
+    no_rojo_por_pixeles: true
+    # Política de detección de candidatos (candidatos.py, ConfigCandidatos). Distancias desde
+    # el LiDAR al centro del objeto:
+    #   < alcance_candidato_m: candidato; hasta alcance_posible_m: posible, o candidato rojo si
+    #   la cámara ve rojo a menos de radio_rojo_lejano_m; más lejos: nada.
+    candidatos:
+      # De r9: unir candidatos de la misma caja y descarte por mayoría.
+      unir_candidatos: true
+      distancia_unir_m: 0.25
+      descarte_por_mayoria: true    # un rojo falso no bloquea el descarte (4 no_rojo por rojo)
+      proporcion_descarte: 4.0
+      alcance_candidato_m: 2.0
+      alcance_posible_m: 3.5
+      radio_rojo_lejano_m: 0.5      # de lejos la cámara ubica la caja ~0.4 m corrida
+      salto_oclusion_m: 0.15        # el rayo vecino, esto más lejos: borde de oclusión
+      bordes_min_cerca: 0           # 0: una caja en un rincón puede no tener bordes
+      bordes_min_lejos: 2
+      vistas_min: 3                 # scans antes de inspeccionarlo
+      posiciones_min: 2             # desde posiciones distintas (un fantasma cambia al moverse)
+      separacion_posiciones_m: 0.3
+      separacion_angulo_rad: 0.26
+      radio_ausencia_m: 1.2         # de cerca y el LiDAR pasa de largo: ausencia
+      ausencias_borrar: 5
+      distancia_pared_m: 0.15       # puntos a esto de una pared del mapa son la pared
+      centro_pared_min_m: 0.10
