@@ -1,0 +1,275 @@
+# Plan: search-and-rescue robot on our own SLAM (branch `slam`)
+
+## Context
+
+The JAR competition robot (branch `jar_challenge`) needed the judge to hand it a map: it
+localized with AMCL on that map and found victims as "objects the LiDAR sees that are not on
+the map". The goal now is a robot that needs no map: it builds one itself with SLAM, explores
+the maze autonomously, finds the red-box victims, and ignores the false victims (non-red
+distractors, small/low objects, noise).
+
+This is the user's first SLAM project, so the plan is staged for learning: each stage works
+on its own, can be seen in RViz, and is measured against the simulator's ground truth before
+the next one is built on top. Decisions taken with the user:
+
+- **SLAM:** write our own, then compare it with `slam_toolbox` on the same recorded runs.
+- **Victim detector:** written from scratch (not ported from `jar_challenge`).
+- **No competition interface:** no judge, free topics; evaluation with our own scripts
+  against the victim positions in the `.world` files.
+
+Starting point (branch `slam`, commit `0d6f278`): simulator, robot description and
+`dockerfiles/container.sh`; builds and runs in container `robot_mecanum_sim`.
+
+**First step after approval:** save this plan as `docs/SLAM_PLAN.md` on branch `slam` (the
+repo's `docs/` folder), so it is versioned with the code and the stages can be checked off.
+
+## What the simulator gives us (verified)
+
+| Input | Details |
+|---|---|
+| `/scan` | 2D LiDAR, 1080 rays over 360°, 5 Hz, 0.05–12 m, σ ≈ 5 mm, frame `laser_link` (0.043 m forward, 0.181 m high, yawed 180°) |
+| `/odom` + TF `odom→base_footprint` | Wheel-encoder odometry (`wheel_state_odometry.py`). Drift and slip are configurable with `motion_profile:=ideal|stress` and `motion_bias:=true` |
+| `/imu/data` | 10 Hz, gyro σ ≈ 0.0087 rad/s |
+| `/cam_1/color/image_raw`, `/cam_1/depth/image_raw` (+ `camera_info`) | RGB-D camera, 30 Hz, 0.057 m forward; color sensor 25 mm left of depth |
+| `/ground_truth/odom` | True pose. **Only for evaluation**, never used by the robot |
+| Worlds | `maze_{1,2}_6x5`, `maze_{3,4}_6x6`, `laberinto_simple`, each with a `_victimas` variant (`cuadrado_rojo_*` victims, `cuadrado_azul_*` distractors) and a ground-truth `.pgm` map of the walls in `yahboom_rosmaster_gazebo/maps/` |
+
+Packages: `slam_toolbox`, `robot_localization`, `nav2_bringup` are installable with apt in
+the container; `explore_lite` is not available for Humble (we write our own explorer).
+Nav2 planner/controller (`nav2_smac_planner`, Regulated Pure Pursuit), `cv_bridge`, OpenCV
+4.5, numpy, scipy are already installed.
+
+## Architecture
+
+```
+/scan, /odom (TF) ─► mecanum_slam ─► /map, TF map→odom, /slam/graph (markers)
+                         ▲  (or slam_toolbox, chosen by launch arg; never both)
+                         │ keyframe ids
+/cam_1 color+depth ─► sar_perception ─► /sar/candidates, /sar/victims ─► sar_mission
+/map ─► sar_exploration ─► next goal (frontier / camera coverage) ─► sar_mission
+sar_mission ─► navigate_to_pose (Nav2, global costmap = our /map) ─► /cmd_vel
+```
+
+Same pattern as `jar_challenge` (it worked well): each package = thin ROS node + algorithm
+modules with **no ROS imports**, unit-tested with pytest on synthetic data, all tunables in a
+YAML file.
+
+Repository layout on `slam`:
+
+```
+src/mecanum_slam/      own SLAM: se2.py, grid.py, icp.py, pose_graph.py, loop_closure.py, slam.py, slam_node.py
+src/sar_bringup/       launch (sim + slam:=own|toolbox + nav2 + rviz), nav2.yaml, slam_toolbox.yaml, rviz configs
+src/sar_exploration/   frontiers.py, coverage.py, explorer_node.py
+src/sar_perception/    red.py, geometry.py, tracker.py, perception_node.py
+src/sar_mission/       mission.py (state machine), mission_node.py
+tools/eval/            ate.py, map_quality.py, victims.py, record_run.sh
+worlds/                extra practice worlds (copied from jar_challenge practica/mundos)
+notes/                 one note per experiment (README convention)
+```
+
+## Stages
+
+Each stage ends with something visible in RViz and a number measured against ground truth.
+
+### Stage 0 — Inputs and baseline (1–2 days)
+
+Learn the inputs before writing SLAM.
+
+- `sar_bringup/launch/sim.launch.py`: wraps `jar_bringup/sim.launch.py` with RViz config
+  showing `/scan`, odom vs `/ground_truth/odom`, TF tree.
+- `tools/eval/record_run.sh`: records a rosbag of `/scan /odom /tf /tf_static /imu/data
+  /ground_truth/odom /cam_1/...` while you drive with teleop (`jar_bringup` keyboard teleop).
+- Record 3 bags on `maze_1_6x5` (ideal profile, stress profile, stress + motion_bias), each
+  with one full loop of the maze (needed later to test loop closure).
+- `tools/eval/ate.py`: aligns an estimated trajectory with ground truth (2D Umeyama/Kabsch),
+  prints ATE (RMSE of positions) and RPE (error per metre / per second), plots both.
+
+**Result:** odometry drift numbers per profile. This is the baseline every SLAM version must
+beat.
+
+### Stage 1 — Occupancy grid mapping with known poses (2–3 days)
+
+The "mapping" half of SLAM, in isolation.
+
+- `grid.py`: log-odds occupancy grid (5 cm cells). Each scan: transform endpoints to the
+  world with the robot pose, ray-cast each beam (vectorised Bresenham / sampled points in
+  numpy), add `l_free` along the ray and `l_occ` at the hit; clamp log-odds; skip max-range
+  beams for occupancy but still clear along them. Grid grows when the robot leaves its bounds.
+- Run it offline on the Stage 0 bags twice: with `/ground_truth/odom` poses (perfect map) and
+  with `/odom` poses (shows how drift smears walls).
+- `tools/eval/map_quality.py`: compare a map with the world's `.pgm` (after aligning origins):
+  occupied-cell precision/recall within 1 cell, and IoU of free space.
+
+**Result:** a clean map from ground-truth poses and a visibly smeared one from odometry.
+This shows why the pose must be estimated, which is the point of SLAM.
+
+### Stage 2 — Scan matching: LiDAR odometry (3–5 days)
+
+The "localization" half: correct the pose by aligning scans.
+
+- `se2.py`: 2D pose math (compose, invert, transform points, angle wrap).
+- `icp.py`: point-to-line ICP with `scipy.spatial.cKDTree`: initial guess from odometry,
+  reject correspondences farther than a gate that shrinks per iteration, solve the linearised
+  least squares, stop on small update. Return pose, covariance estimate (from the Hessian) and
+  a fitness score (inlier ratio, mean residual) so bad matches can be rejected.
+- Match each new scan against a **local submap** (points of the last N keyframes), not just
+  the previous scan, which drifts much less.
+- Keyframes: add one when the robot moved > 0.25 m or turned > 0.3 rad.
+- If ICP fitness is bad (featureless corridor, too few points), fall back to odometry for
+  that step and log it.
+- `slam_node.py` (first version): subscribes `/scan`, looks up `odom→base_footprint` at the
+  scan stamp, publishes TF `map→odom` (so `odom→base` stays smooth), `/map` (OccupancyGrid,
+  reliable + transient local, ~1 Hz), `/slam/pose`.
+
+**Result:** ATE clearly below odometry on the stress bags; walls stay sharp locally. Without
+loop closure the error still grows over a long loop, which motivates Stage 3.
+
+### Stage 3 — Pose graph and loop closure (5–7 days)
+
+What makes it real SLAM: fixing accumulated drift when the robot revisits a place.
+
+- `pose_graph.py`: nodes = keyframe poses (x, y, θ); edges = relative pose + information
+  matrix (from ICP covariance; odometry edges with a looser one). Optimise with Gauss–Newton
+  on SE(2): build the sparse Hessian (`scipy.sparse`), fix the first node, solve with
+  `scipy.sparse.linalg.spsolve`, iterate until the update is small. Add a robust kernel
+  (Huber) so one wrong loop closure cannot bend the whole map.
+- `loop_closure.py`: for each new keyframe, candidates = old keyframes within ~2 m of the
+  current estimate and > 20 keyframes back. Verify each with ICP from a coarse grid of initial
+  guesses (or a correlative search on a low-res grid, then ICP) and accept only with good
+  fitness and consistent overlap. Add the accepted edge and re-optimise.
+- After optimisation, **rebuild the grid** from the stored keyframe scans at their corrected
+  poses (keyframe scans are kept in memory; a 10-minute run is ~1–2 k keyframes, fine).
+- `/slam/graph`: MarkerArray with nodes, odometry edges and loop-closure edges in different
+  colours, which helps a lot in understanding what the optimiser does.
+- Expose keyframe ids and an "optimised" event so perception can re-anchor victims (Stage 6).
+
+**Result:** on the full-loop bags the map closes (no doubled walls) and ATE drops further;
+`map_quality.py` approaches the ground-truth-pose map from Stage 1.
+
+### Stage 4 — Compare with slam_toolbox (1–2 days)
+
+- `sar_bringup/config/slam_toolbox.yaml` (online async, `base_frame: base_footprint`,
+  `scan_topic: /scan`, resolution 0.05) and launch arg `slam:=own|toolbox`.
+- Replay each Stage 0 bag through both (`ros2 bag play --clock`, `use_sim_time:=true`),
+  record `map→base` poses and the final map, run `ate.py` and `map_quality.py` on both.
+- Note per profile: ATE, RPE, map precision/recall, CPU usage, how loop closures behave.
+- Write the result to `notes/` (README convention: one note per experiment).
+
+**Result:** a table "own vs slam_toolbox" on identical data. Decide which SLAM the rest of
+the robot runs on by default (both must stay selectable).
+
+### Stage 5 — Navigation and frontier exploration on the live map (4–5 days)
+
+- `sar_bringup/config/nav2.yaml` and launch: `planner_server` (Smac 2D,
+  `allow_unknown: true`), `controller_server` (Regulated Pure Pursuit), `behavior_server`,
+  `bt_navigator`, lifecycle manager. **No `map_server`, no AMCL**: the global costmap's
+  static layer subscribes to our `/map`, and `map→odom` comes from SLAM. Test first by
+  sending goals from RViz.
+- `frontiers.py`: frontier cells = free cells next to unknown; group them
+  (`scipy.ndimage.label`, 8-connectivity); drop clusters smaller than the robot width; score
+  each = information gain (cluster size) − λ · path cost (Dijkstra/BFS on the map inflated by
+  the robot radius); goal = reachable free cell nearest to the cluster centroid.
+- `explorer_node.py`: recomputes frontiers on each map update (the map grows, so nothing may
+  assume a fixed size or origin), blacklists goals that failed or timed out, and reports
+  "mapping complete" when no reachable frontier is left.
+
+**Result:** the robot maps a whole maze on its own with no map given; check coverage with
+`map_quality.py` and that it never collides (minimum distance to walls from ground truth).
+
+### Stage 6 — Victim detection that ignores false victims (5–7 days)
+
+New detector, built on the RGB-D camera plus the SLAM map. Each gate below targets one kind
+of false victim:
+
+| Stage | Method | Rejects |
+|---|---|---|
+| 1. Colour | HSV red mask (two hue bands around 0°/180°, minimum saturation/value), morphological opening, connected components, minimum area | Blue/yellow/green/gray distractors, background |
+| 2. Whole object | Drop blobs touching the image border (partial view) | Wrong size/position from half-seen boxes |
+| 3. 3D position | Median depth of the blob's pixels (depth image registered to the colour camera with both `camera_info`s + TF, accounting for the 25 mm offset); back-project the blob → point in camera frame → `map` via TF at the image stamp | — |
+| 4. Physical size | Width/height in metres = pixels × depth / focal length; must match a 0.25 m box (± tolerance); blob bottom near the floor; range 0.4–2.5 m; fill ratio of the bounding box high (solid face) | Small/low distractors, red reflections, far noisy detections |
+| 5. Map consistency | The estimated centre must lie on/next to occupied cells of the SLAM map (the LiDAR also sees a real 0.25–0.3 m box) | "Floating" detections with no physical object |
+| 6. Multi-view confirmation | `tracker.py`: associate detections within 0.35 m in `map`; confirm only after ≥ N detections from ≥ 2 viewpoints ≥ 0.3 m apart, with small spread | One-off false positives, lighting artefacts |
+
+- Keep **candidates** (seen, unconfirmed) separate from **victims** (confirmed). The mission
+  sends the robot to inspect a candidate up close (about 1 m, facing it) when the evidence is
+  ambiguous.
+- Log why each candidate was rejected (which gate failed) and publish candidate/victim markers
+  in different colours, which is essential for tuning.
+- **Anchoring to SLAM:** with our own SLAM, store each detection relative to the keyframe it
+  was seen from; when the pose graph is re-optimised (loop closure), recompute victim positions
+  from the corrected keyframes so they move with the map instead of staying where drift put
+  them. With slam_toolbox, fall back to positions in `map`.
+- Unit tests with synthetic images (draw red/blue squares at known depths) for colour, size
+  and tracker logic.
+
+### Stage 7 — Mission: explore, search, confirm, return (3–4 days)
+
+- `sar_mission/mission.py` (step function, as in `jar_challenge`: inputs → actions, no ROS):
+  `MAPPING` (frontier goals) → `SEARCHING` (camera coverage) → `INSPECTING` (approach a
+  candidate) → `RETURNING` (to start) → `DONE`, with a time limit that triggers the return.
+- **Camera coverage** (`coverage.py`): frontier exploration finishes when the LiDAR (12 m) has
+  seen everything, but the camera sees only about 2.5 m within its field of view, so victims
+  can still be missed. Mark the floor cells the camera has seen (ray-cast its FOV on the SLAM
+  map) and send the robot to the poses that see the most unseen free floor per metre
+  travelled. Rebuild on every map update, keeping "seen" in world coordinates.
+- Output: `/sar/victims` (confirmed victims, `PoseArray` in `map`) + markers; a final summary
+  in the log.
+
+### Stage 8 — Evaluation on many mazes (ongoing)
+
+- `tools/eval/victims.py`: reads `cuadrado_rojo_*` (victims) and every other object
+  (distractors) from the `.world`, matches reported victims (within 0.25 m / 0.5 m), and
+  prints true positives, misses, false positives, and how many false positives were a
+  distractor (detector fooled) vs nothing (noise).
+- Worlds: the 5 official mazes, and harder generated ones. Copy `practica/mundos/`
+  (`escenario.py`, `generar_laberintos.py`, `generar_complicado.py`, `laberinto_complicado`)
+  from `jar_challenge` into `worlds/`; `jar_bringup/sim.launch.py` accepts an absolute world
+  path.
+- Run each world with `motion_profile:=stress motion_bias:=true` too (drift is where SLAM
+  earns its keep), and with both SLAMs.
+- Optional improvement: fuse wheels + IMU with `robot_localization` (EKF) to give SLAM a
+  better initial guess on mecanum slip, and measure the effect with `ate.py`.
+
+## Reuse
+
+From this branch:
+- `jar_bringup/launch/sim.launch.py` (sim with render-engine handling) and
+  `keyboard_teleop.py` (mecanum teleop) for driving during Stage 0.
+- `yahboom_rosmaster_gazebo/maps/*.pgm|yaml`: ground-truth wall maps for `map_quality.py`.
+- `dockerfiles/container.sh` for build/run; add `ros-humble-slam-toolbox` (and later
+  `ros-humble-robot-localization`) as `exec_depend` so `container.sh build` installs them via
+  rosdep.
+
+From `jar_challenge` (copy, not code we depend on):
+- `practica/mundos/*` world generators and `laberinto_complicado` (Stage 8).
+- Ideas, not code: the step-function mission pattern, `tools/mundos.py`'s way of reading
+  victims from a `.world`, the Nav2 parameter values in `src/equipo_jar/params/nav2.yaml`
+  (Smac 2D + RPP tuned for this robot) as a starting point for `sar_bringup/config/nav2.yaml`
+  (drop the AMCL section).
+
+## Risks to watch
+
+- **Python speed:** ICP with 1080 points at 5 Hz is fine in numpy; grid rebuilding after each
+  loop closure can be slow, so rebuild incrementally or at most every few seconds. Profile in
+  Stage 2.
+- **Featureless corridors:** ICP slides along straight walls. Use the ICP covariance (weak
+  along the corridor) in the graph and lean on odometry there.
+- **Wrong loop closures** are worse than none: strict verification + robust kernel, and
+  visualise every closure edge.
+- **Boxes in the map:** victims and distractors become obstacles in the SLAM map. That's
+  correct for navigation, and Stage 6 uses it as evidence; it just must not be treated as
+  walls by the coverage logic.
+- **Real-time factor ~0.6:** always run with `use_sim_time:=true`.
+
+## Verification
+
+- Unit tests per package: `colcon test` (or `pytest src/*/test`) inside the container; each
+  algorithm module tested on synthetic data (known transforms for ICP, a known graph with
+  injected drift for the optimiser, drawn images for perception).
+- Per stage: replay the Stage 0 bags and check the stage's number (ATE, map precision/recall)
+  against the previous stage and against odometry.
+- End-to-end: `dockerfiles/container.sh build`, then launch `sar_bringup` with
+  `slam:=own` (and `slam:=toolbox`) on each `_victimas` world, let the mission run to `DONE`,
+  and run `tools/eval/victims.py` + `ate.py` + `map_quality.py`. Target: all victims within
+  0.25 m, zero distractors reported as victims, zero collisions.
+- Record each experiment in `notes/` (parameters, numbers, map images).
