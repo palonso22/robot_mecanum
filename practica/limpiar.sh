@@ -5,7 +5,8 @@
 #
 #   bash practica/limpiar.sh
 patron='correr_practica\.sh|ros2 launch|juez_sim\.py|grabar_trayectoria\.py|diagnostico\.py'
-patron+='|ign gazebo|gz sim|rviz2|/opt/ros/humble/lib/|/rosmaster_ws/install/|ros2-daemon'
+patron+='|ign gazebo|gz sim|rviz2|/opt/ros/humble/lib/|/rosmaster_ws/install/|/robot_mecanum/install/'
+patron+='|ros2-daemon'
 patron+='|tail -n \+1 -F .*/build/practica/'
 pkill -INT -f "$patron" 2>/dev/null
 sleep 3
