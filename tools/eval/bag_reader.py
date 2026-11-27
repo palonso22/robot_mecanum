@@ -31,6 +31,77 @@ def _yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+def _open(path, topics):
+    import rosbag2_py
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=resolve_bag(path), storage_id="sqlite3"),
+                rosbag2_py.ConverterOptions("cdr", "cdr"))
+    available = {t.name for t in reader.get_all_topics_and_types()}
+    missing = [t for t in topics if t not in available]
+    if missing:
+        raise KeyError(f"topics {missing} not in bag (has: {', '.join(sorted(available))})")
+    reader.set_filter(rosbag2_py.StorageFilter(topics=list(topics)))
+    return reader
+
+
+def read_scans(path, topic="/scan"):
+    """All scans: (stamps (N,), ranges (N × rays), angles (rays,), range_min, range_max, frame).
+
+    Assumes every scan has the same geometry (true for the simulated LiDAR); raises otherwise.
+    """
+    import numpy as np
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import LaserScan
+
+    reader = _open(path, [topic])
+    stamps, ranges, geometry = [], [], None
+    while reader.has_next():
+        _, data, _ = reader.read_next()
+        msg = deserialize_message(data, LaserScan)
+        g = (len(msg.ranges), msg.angle_min, msg.angle_increment, msg.range_min, msg.range_max,
+             msg.header.frame_id)
+        if geometry is None:
+            geometry = g
+        elif g != geometry:
+            raise ValueError(f"scan geometry changed during the bag: {geometry} -> {g}")
+        stamps.append(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
+        ranges.append(np.asarray(msg.ranges, dtype=np.float32))
+    if geometry is None:
+        raise ValueError(f"no messages on {topic}")
+    n, angle_min, inc, range_min, range_max, frame = geometry
+    angles = angle_min + inc * np.arange(n)
+    order = np.argsort(stamps, kind="stable")
+    return (np.asarray(stamps)[order], np.vstack(ranges)[order], angles, range_min, range_max,
+            frame)
+
+
+def read_static_transform(path, parent, child):
+    """(x, y, yaw) of `child` in `parent`, chaining the bag's /tf_static (2D part only)."""
+    from rclpy.serialization import deserialize_message
+    from tf2_msgs.msg import TFMessage
+
+    reader = _open(path, ["/tf_static"])
+    up = {}                                    # child frame -> (parent frame, x, y, yaw)
+    while reader.has_next():
+        _, data, _ = reader.read_next()
+        for tf in deserialize_message(data, TFMessage).transforms:
+            t = tf.transform.translation
+            up[tf.child_frame_id] = (tf.header.frame_id, t.x, t.y, _yaw(tf.transform.rotation))
+    chain, frame = [], child
+    while frame != parent:
+        if frame not in up:
+            raise KeyError(f"no static transform chain from {parent} to {child} "
+                           f"(stuck at {frame})")
+        p, x, y, yaw = up[frame]
+        chain.append((x, y, yaw))
+        frame = p
+    x, y, yaw = 0.0, 0.0, 0.0                  # compose parent -> ... -> child
+    for bx, by, byaw in reversed(chain):
+        c, s = math.cos(yaw), math.sin(yaw)
+        x, y, yaw = x + c * bx - s * by, y + s * bx + c * by, yaw + byaw
+    return x, y, math.atan2(math.sin(yaw), math.cos(yaw))
+
+
 def read_odometry(path, topics):
     """{topic: Trajectory} for `nav_msgs/Odometry` topics, stamped with their headers."""
     import rosbag2_py
