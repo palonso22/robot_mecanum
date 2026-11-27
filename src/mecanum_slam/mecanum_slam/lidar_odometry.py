@@ -16,8 +16,12 @@ For every new scan:
    for matching is the last `submap_keyframes` keyframes together: more wall than one scan,
    and drift only grows from keyframe to keyframe, not from scan to scan.
 
-Without loop closure (Stage 3) the error still grows slowly over a long run; it grows much
-less than with odometry alone.
+Without loop closure the error still grows slowly over a long run; it grows much less than
+with odometry alone. Stage 3 (slam.py) adds that: it keeps the keyframes in a pose graph and,
+after a loop closure moves them, hands the corrected poses back with `move_keyframes()`.
+
+`match_scans=False` turns ICP off (pure wheel odometry, keyframes still taken): a deliberately
+weak front end, used to test that loop closure can pull back large drift.
 """
 from dataclasses import dataclass, field
 import math
@@ -38,6 +42,7 @@ class Config:
     max_correction_distance: float = 0.3   # m, per scan
     max_correction_angle: float = 0.3      # rad, per scan
     icp: dict = field(default_factory=dict)  # extra arguments for icp.icp()
+    match_scans: bool = True               # False: odometry only (test of loop closure)
 
 
 @dataclass
@@ -48,6 +53,7 @@ class Step:
     new_keyframe: bool
     inlier_ratio: float = float("nan")
     rmse: float = float("nan")
+    covariance: object = None              # 3×3 ICP covariance when matched, else None
 
 
 def scan_points(ranges, angles, range_min, range_max, mount):
@@ -74,6 +80,18 @@ class LidarOdometry:
         world = np.vstack([transform_points(pose, pts) for pose, pts in recent])
         self.reference = Reference(world)
 
+    def move_keyframes(self, poses):
+        """Replace the keyframe poses (e.g. after pose-graph optimisation), in order.
+
+        The current pose moves with the last keyframe (it keeps its offset from it), and the
+        matching reference is rebuilt at the new poses."""
+        assert len(poses) == len(self.keyframes)
+        offset = relative(self.keyframes[-1][0], self.pose)
+        self.keyframes = [(tuple(p), pts) for p, (_, pts) in zip(poses, self.keyframes)]
+        self.pose = compose(self.keyframes[-1][0], offset)
+        recent = self.keyframes[-self.config.submap_keyframes:]
+        self.reference = Reference(np.vstack([transform_points(p, pts) for p, pts in recent]))
+
     def update(self, points, odom_pose):
         """One scan (`points` in the robot frame) with the odometry pose at the same time."""
         c = self.config
@@ -88,7 +106,9 @@ class LidarOdometry:
 
         reason = ""
         result = None
-        if self.reference is None or len(self.reference) < 30 or len(points) < 30:
+        if not c.match_scans:
+            reason = "matching off"
+        elif self.reference is None or len(self.reference) < 30 or len(points) < 30:
             reason = "too few points"
         else:
             result = icp(points, self.reference, predicted, **c.icp)
@@ -110,4 +130,5 @@ class LidarOdometry:
             self._add_keyframe(points)
         return Step(self.pose, not reason, reason, new_keyframe,
                     result.inlier_ratio if result else float("nan"),
-                    result.rmse if result else float("nan"))
+                    result.rmse if result else float("nan"),
+                    None if reason else result.covariance)
