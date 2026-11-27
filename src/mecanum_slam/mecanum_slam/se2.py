@@ -22,6 +22,18 @@ def compose(a, b):
     return (ax + c * bx - s * by, ay + s * bx + c * by, float(wrap(ath + bth)))
 
 
+def inverse(a):
+    """The pose that undoes `a`: compose(a, inverse(a)) = (0, 0, 0)."""
+    x, y, th = a
+    c, s = math.cos(th), math.sin(th)
+    return (-(c * x + s * y), s * x - c * y, float(wrap(-th)))
+
+
+def relative(a, b):
+    """Pose of b seen from a: inverse(a) ⊕ b. With two odometry poses, the motion between them."""
+    return compose(inverse(a), b)
+
+
 def transform_points(pose, xy):
     """Points (N×2) from the pose's frame to its parent frame."""
     x, y, th = pose
