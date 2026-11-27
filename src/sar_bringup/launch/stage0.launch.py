@@ -1,0 +1,115 @@
+"""Stage 0: simulator + RViz showing what the robot senses and how its odometry drifts.
+
+    ros2 launch sar_bringup stage0.launch.py [world:=maze_1_6x5.world]
+        [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
+        [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
+
+- Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
+- RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
+  wheel odometry believes, green = the simulator's ground truth.
+- path_publisher: builds those two paths from TF.
+- teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
+- record:=true: records the run with `record_run` into ./bags/<date>_<run_name>/
+  (relative to the directory the launch is started from).
+
+Everything runs on simulated time.
+"""
+import os
+
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription,
+                            OpaqueFunction, TimerAction)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _is_true(value):
+    return value.lower() in ("true", "1", "yes")
+
+
+def _launch(context):
+    arg = {name: LaunchConfiguration(name).perform(context) for name in (
+        "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
+        "camera", "bags_dir")}
+    jar = get_package_share_directory("jar_bringup")
+    sar = get_package_share_directory("sar_bringup")
+
+    actions = [
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(jar, "launch", "sim.launch.py")),
+            launch_arguments={
+                "world": arg["world"],
+                "motion_profile": arg["motion_profile"],
+                "motion_bias": arg["motion_bias"],
+                "gui": arg["gui"],
+                "headless": "false" if _is_true(arg["gui"]) else "true",
+                "rviz": "false",
+                "use_sim_time": "true",
+            }.items(),
+        ),
+        Node(
+            package="sar_bringup",
+            executable="path_publisher",
+            output="screen",
+            parameters=[{"use_sim_time": True}],
+        ),
+        # Delayed like jar_bringup's RViz so the robot description is already published.
+        TimerAction(period=5.0, actions=[Node(
+            package="rviz2",
+            executable="rviz2",
+            arguments=["-d", os.path.join(sar, "rviz", "stage0.rviz")],
+            parameters=[{"use_sim_time": True}],
+            # The viewer stays on the GPU even when the server needs llvmpipe.
+            additional_env={"LIBGL_ALWAYS_SOFTWARE": "0"},
+            output="screen",
+        )]),
+    ]
+
+    if _is_true(arg["teleop"]):
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(jar, "launch", "teleop.launch.py")),
+            launch_arguments={"own_window": "true", "use_sim_time": "true"}.items(),
+        ))
+
+    if _is_true(arg["record"]):
+        world = os.path.basename(arg["world"]).removesuffix(".world")
+        # The installed script itself, not `ros2 run`: record_run replaces its process with
+        # `ros2 bag record`, so the launch's SIGINT reaches the recorder directly and it
+        # writes the bag's metadata.yaml. Through `ros2 run` the signal did not get there in
+        # time, the recorder was killed, and the bag was left without metadata.
+        recorder = os.path.join(get_package_prefix("sar_bringup"), "lib", "sar_bringup",
+                                "record_run")
+        cmd = [recorder, "--name", arg["run_name"], "--world", world,
+               "--motion-profile", arg["motion_profile"], "--bags-dir", arg["bags_dir"]]
+        if _is_true(arg["motion_bias"]):
+            cmd.append("--bias")
+        if _is_true(arg["camera"]):
+            cmd.append("--camera")
+        actions.append(ExecuteProcess(cmd=cmd, output="screen", sigterm_timeout="20"))
+
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("world", default_value="maze_1_6x5.world",
+                              description="World in yahboom_rosmaster_gazebo/worlds, or a path"),
+        DeclareLaunchArgument("motion_profile", default_value="ideal",
+                              description="Wheel contact physics: ideal or stress (slip)"),
+        DeclareLaunchArgument("motion_bias", default_value="false",
+                              description="Uncalibrated-motor drift model"),
+        DeclareLaunchArgument("gui", default_value="true", description="Gazebo window"),
+        DeclareLaunchArgument("teleop", default_value="false",
+                              description="Keyboard teleop in its own xterm"),
+        DeclareLaunchArgument("record", default_value="false",
+                              description="Record the run into bags_dir"),
+        DeclareLaunchArgument("run_name", default_value="stage0",
+                              description="Name of the recorded run"),
+        DeclareLaunchArgument("camera", default_value="false",
+                              description="Also record the RGB-D camera (~8 MB/s)"),
+        DeclareLaunchArgument("bags_dir", default_value="bags",
+                              description="Where recordings go, relative to the launch cwd"),
+        OpaqueFunction(function=_launch),
+    ])

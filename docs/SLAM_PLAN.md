@@ -1,4 +1,4 @@
-# Plan: search-and-rescue robot on our own SLAM (branch `slam`)
+# SLAM search-and-rescue robot: roadmap
 
 ## Context
 
@@ -20,8 +20,19 @@ the next one is built on top. Decisions taken with the user:
 Starting point (branch `slam`, commit `0d6f278`): simulator, robot description and
 `dockerfiles/container.sh`; builds and runs in container `robot_mecanum_sim`.
 
-**First step after approval:** save this plan as `docs/SLAM_PLAN.md` on branch `slam` (the
-repo's `docs/` folder), so it is versioned with the code and the stages can be checked off.
+## Status
+
+| Stage | State |
+|---|---|
+| 0. Inputs and odometry baseline | done: [notes/stage0_odometry_baseline.md](../notes/stage0_odometry_baseline.md) |
+| 1. Occupancy grid mapping with known poses | not started |
+| 2. Scan matching (LiDAR odometry) | not started |
+| 3. Pose graph and loop closure | not started |
+| 4. Compare with slam_toolbox | not started |
+| 5. Navigation and frontier exploration | not started |
+| 6. Victim detection | not started |
+| 7. Mission | not started |
+| 8. Evaluation on many mazes | not started |
 
 ## What the simulator gives us (verified)
 
@@ -62,7 +73,7 @@ src/sar_bringup/       launch (sim + slam:=own|toolbox + nav2 + rviz), nav2.yaml
 src/sar_exploration/   frontiers.py, coverage.py, explorer_node.py
 src/sar_perception/    red.py, geometry.py, tracker.py, perception_node.py
 src/sar_mission/       mission.py (state machine), mission_node.py
-tools/eval/            ate.py, map_quality.py, victims.py, record_run.sh
+tools/eval/            ate.py, map_quality.py, victims.py (recording: sar_bringup record_run)
 worlds/                extra practice worlds (copied from jar_challenge practica/mundos)
 notes/                 one note per experiment (README convention)
 ```
@@ -77,8 +88,10 @@ Learn the inputs before writing SLAM.
 
 - `sar_bringup/launch/sim.launch.py`: wraps `jar_bringup/sim.launch.py` with RViz config
   showing `/scan`, odom vs `/ground_truth/odom`, TF tree.
-- `tools/eval/record_run.sh`: records a rosbag of `/scan /odom /tf /tf_static /imu/data
-  /ground_truth/odom /cam_1/...` while you drive with teleop (`jar_bringup` keyboard teleop).
+- `sar_bringup record_run` (`ros2 run sar_bringup record_run`, or `record:=true` in the
+  launch): records a rosbag of `/scan /odom /tf /tf_static /imu/data /ground_truth/odom ...`
+  while you drive with teleop (`jar_bringup` keyboard teleop); the camera only with
+  `camera:=true`.
 - Record 3 bags on `maze_1_6x5` (ideal profile, stress profile, stress + motion_bias), each
   with one full loop of the maze (needed later to test loop closure).
 - `tools/eval/ate.py`: aligns an estimated trajectory with ground truth (2D Umeyama/Kabsch),
