@@ -118,7 +118,8 @@ the measured errors (1 cm / 0.29° → 3 mm / 0.06°, kept because they're more 
 kernel on sequential edges too; not handing optimised poses back to the front end; a
 redescending Cauchy kernel. These were removed again.
 
-Not yet checked: **why the front end drifts 1.6° there**. Hypothesis: keyframes are often
+Not yet checked: **why the front end drifts 1.6° there** (the live run below shows the
+same kind of jump at turns). Hypothesis: keyframes are often
 created during turns (every 0.3 rad), and a scan taken while turning is skewed (a 5 Hz
 LiDAR takes 0.2 s per sweep, while the robot keeps turning), so ICP places it slightly
 rotated. If so, the fix
@@ -162,11 +163,46 @@ Replay of `maze1_stress_bias` at 3× speed, position read through TF (`map → b
 
 The node reproduces the offline result. It was also watched in RViz (`watch_replay.sh`,
 2× speed): the graph grows, loop closures appear in bursts when the robot drives back
-through mapped corridors, and the map is redrawn after them. Not done yet: a live run in the
-simulator.
+through mapped corridors, and the map is redrawn after them.
+
+### Live run
+
+`ros2 launch sar_bringup stage0.launch.py world:=maze_1_6x5.world motion_profile:=stress
+motion_bias:=true slam:=true rviz_config:=stage3.rviz record:=true
+run_name:=maze1_live_stage3`, driven with `ros2 run jar_bringup keyboard_teleop` (the
+launch's `teleop:=true` needs `xterm`, which the container doesn't have). One loop of the
+maze, back to the start, then corridors driven again: 37.6 m in ~4 min, 181 keyframes,
+**82 loop closures**, no scan fell back to odometry, only the first scan was dropped. The
+node's final `/map` was saved before stopping and scored against the true map (map frame =
+world frame: the robot spawns at the origin).
+
+| | ATE (first / best) | Max error | Map |
+|---|---|---|---|
+| Wheel odometry | 0.030 / 0.016 m | 0.071 m | — |
+| **SLAM live** (through TF) | **0.056 / 0.025 m** | 0.100 m | **0.926 / 0.820 / 0.892** (the node's `/map`) |
+| Same recording offline: online / final | 0.056 / 0.026 m | 0.100 / 0.051 m | 0.942 / 0.833 / 0.897 (all scans, final poses) |
+
+The offline rerun found the same 82 closures, **0 wrong**.
+
+Images: [node's map](stage3/live_run_map.png) · [live trajectory error](stage3/live_run_ate.png)
+· [offline rerun](stage3/live_run_offline_rerun.png)
+
+- **The node works live**, and the offline rerun reproduces its trajectory exactly
+  (0.056 m), so live and offline behave the same.
+- **On this drive SLAM was worse than wheel odometry while driving** (0.056 against
+  0.030 m). Driven smoothly, even the stress + bias wheels drifted only 3 cm. Loop closures
+  bring the final trajectory to 0.026 m, slightly better than odometry.
+- **The front end jumps at turns.** Its error goes from 0 to ~4 cm at 4–5 m of driving,
+  before the first loop closure (at 9.5 m), where the path makes its first turn, and climbs
+  to ~10 cm around 13–16 m. That's the same kind of front-end error as the 1.6° jump in the
+  `maze1_ideal` regression below, and a second hint for the turning-scan hypothesis there.
+
+Also fixed: `tools/eval/bag_reader.py` refused any recording where some TF frame has two
+parents. The simulator's `ground_truth_base` display frame moves from `odom` to `map` once
+SLAM runs, so it now only refuses frames on the chain being read.
 
 ## Next
 
-- A live run in the simulator (`ros2 launch sar_bringup stage0.launch.py slam:=true
-  rviz_config:=stage3.rviz`), driving loops with teleop.
+- Check the turning-scan hypothesis: front-end error against turning speed on the four
+  recordings; if confirmed, de-skew each scan with the motion during its 0.2 s sweep.
 - Come back to the `maze1_ideal` regression (turning-scan hypothesis above).

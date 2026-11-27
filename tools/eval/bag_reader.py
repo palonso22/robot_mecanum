@@ -116,13 +116,17 @@ def read_tf_trajectory(path, parent, child):
 
     reader = _open(path, ["/tf", "/tf_static"])
     edges = {}                                  # child -> (parent, [t], [x], [y], [yaw])
+    two_parents = {}                            # child -> its other parent
     while reader.has_next():
         _, data, _ = reader.read_next()
         for tf in deserialize_message(data, TFMessage).transforms:
             e = edges.setdefault(tf.child_frame_id, (tf.header.frame_id, [], [], [], []))
             if e[0] != tf.header.frame_id:
-                raise ValueError(f"frame {tf.child_frame_id} has two parents: "
-                                 f"{e[0]} and {tf.header.frame_id}")
+                # Only a problem if this frame is on the requested chain (checked below):
+                # the simulator's ground_truth_base display frame moves from odom to map
+                # once SLAM runs.
+                two_parents[tf.child_frame_id] = tf.header.frame_id
+                continue
             t = tf.transform.translation
             e[1].append(tf.header.stamp.sec + tf.header.stamp.nanosec * 1e-9)
             e[2].append(t.x)
@@ -132,6 +136,9 @@ def read_tf_trajectory(path, parent, child):
     while frame != parent:
         if frame not in edges:
             raise KeyError(f"no TF chain from {parent} to {child} (stuck at {frame})")
+        if frame in two_parents:
+            raise ValueError(f"frame {frame} has two parents: {edges[frame][0]} and "
+                             f"{two_parents[frame]}")
         chain.append(Trajectory(*edges[frame][1:]))
         frame = edges[frame][0]
     chain.reverse()                             # parent -> ... -> child
