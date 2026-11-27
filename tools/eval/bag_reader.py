@@ -102,6 +102,54 @@ def read_static_transform(path, parent, child):
     return x, y, math.atan2(math.sin(yaw), math.cos(yaw))
 
 
+def read_tf_trajectory(path, parent, child):
+    """Trajectory of `child` in `parent`, chaining the bag's /tf and /tf_static (2D part).
+
+    Example: ("map", "base_footprint") composes our SLAM's map→odom with odometry's
+    odom→base_footprint. The result is sampled at the timestamps of the fastest-changing
+    edge next to `child`; every other edge is interpolated there (held at its first/last
+    value outside its own time span; static edges are constant).
+    """
+    import numpy as np
+    from rclpy.serialization import deserialize_message
+    from tf2_msgs.msg import TFMessage
+
+    reader = _open(path, ["/tf", "/tf_static"])
+    edges = {}                                  # child -> (parent, [t], [x], [y], [yaw])
+    while reader.has_next():
+        _, data, _ = reader.read_next()
+        for tf in deserialize_message(data, TFMessage).transforms:
+            e = edges.setdefault(tf.child_frame_id, (tf.header.frame_id, [], [], [], []))
+            if e[0] != tf.header.frame_id:
+                raise ValueError(f"frame {tf.child_frame_id} has two parents: "
+                                 f"{e[0]} and {tf.header.frame_id}")
+            t = tf.transform.translation
+            e[1].append(tf.header.stamp.sec + tf.header.stamp.nanosec * 1e-9)
+            e[2].append(t.x)
+            e[3].append(t.y)
+            e[4].append(_yaw(tf.transform.rotation))
+    chain, frame = [], child
+    while frame != parent:
+        if frame not in edges:
+            raise KeyError(f"no TF chain from {parent} to {child} (stuck at {frame})")
+        chain.append(Trajectory(*edges[frame][1:]))
+        frame = edges[frame][0]
+    chain.reverse()                             # parent -> ... -> child
+    stamps = chain[-1].t
+    x = np.zeros(len(stamps))
+    y = np.zeros(len(stamps))
+    yaw = np.zeros(len(stamps))
+    for edge in chain:
+        # Plain arrays, not Trajectory: np.interp holds the first/last value outside the
+        # edge's time span, which repeats values; a Trajectory would drop the repeated stamps.
+        ex = np.interp(stamps, edge.t, edge.x)
+        ey = np.interp(stamps, edge.t, edge.y)
+        eyaw = np.interp(stamps, edge.t, np.unwrap(edge.yaw))
+        c, s = np.cos(yaw), np.sin(yaw)
+        x, y, yaw = x + c * ex - s * ey, y + s * ex + c * ey, yaw + eyaw
+    return Trajectory(stamps, x, y, yaw)
+
+
 def read_odometry(path, topics):
     """{topic: Trajectory} for `nav_msgs/Odometry` topics, stamped with their headers."""
     import rosbag2_py

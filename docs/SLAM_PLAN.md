@@ -26,7 +26,7 @@ Starting point (branch `slam`, commit `0d6f278`): simulator, robot description a
 |---|---|
 | 0. Inputs and odometry baseline | done: [notes/stage0_odometry_baseline.md](../notes/stage0_odometry_baseline.md) |
 | 1. Occupancy grid mapping with known poses | done: [notes/stage1_mapping.md](../notes/stage1_mapping.md) |
-| 2. Scan matching (LiDAR odometry) | in progress: offline done ([notes/stage2_scan_matching.md](../notes/stage2_scan_matching.md)), ROS node next |
+| 2. Scan matching (LiDAR odometry) | done: [notes/stage2_scan_matching.md](../notes/stage2_scan_matching.md) |
 | 3. Pose graph and loop closure | not started |
 | 4. Compare with slam_toolbox | not started |
 | 5. Navigation and frontier exploration | not started |

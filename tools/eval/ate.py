@@ -15,7 +15,7 @@ import json
 import os
 import sys
 
-from bag_reader import read_odometry, run_info
+from bag_reader import read_odometry, read_tf_trajectory, run_info
 from trajectory import ate, rpe
 
 
@@ -61,10 +61,19 @@ def main(argv=None):
     parser.add_argument("--delta", type=float, default=1.0, help="RPE segment length [m]")
     parser.add_argument("--plot", help="plot file (default <run>/ate.png); 'none' to skip")
     parser.add_argument("--json", help="also write the numbers to this JSON file")
+    parser.add_argument("--estimate-tf", metavar="PARENT:CHILD",
+                        help="take the estimate from TF instead of a topic, e.g. "
+                             "map:base_footprint for a SLAM node's output")
     args = parser.parse_args(argv)
 
-    trajs = read_odometry(args.run, [args.estimate, args.truth])
-    est, gt = trajs[args.estimate], trajs[args.truth]
+    if args.estimate_tf:
+        parent, child = args.estimate_tf.split(":")
+        est = read_tf_trajectory(args.run, parent, child)
+        args.estimate = f"TF {parent}->{child}"
+        gt = read_odometry(args.run, [args.truth])[args.truth]
+    else:
+        trajs = read_odometry(args.run, [args.estimate, args.truth])
+        est, gt = trajs[args.estimate], trajs[args.truth]
     info = run_info(args.run)
     results = {name: ate(est, gt, align=name) for name in ("first", "best")}
     try:

@@ -11,6 +11,13 @@
   <maintainer email="pabloalonsoxx@gmail.com">palonso22</maintainer>
   <license>Apache-2.0</license>
 
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- scipy.spatial.cKDTree: nearest-neighbour search in ICP -->
   <exec_depend>python3-scipy</exec_depend>

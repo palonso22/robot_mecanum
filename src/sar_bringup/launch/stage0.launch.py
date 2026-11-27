@@ -3,10 +3,13 @@
     ros2 launch sar_bringup stage0.launch.py [world:=maze_1_6x5.world]
         [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
+        [slam:=true rviz_config:=stage2.rviz]
 
 - Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
 - RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
-  wheel odometry believes, green = the simulator's ground truth.
+  wheel odometry believes, green = the simulator's ground truth. `rviz_config` picks another
+  file from sar_bringup/rviz (or a path), e.g. stage2.rviz for the SLAM map.
+- slam:=true: also starts our SLAM node (mecanum_slam/slam.launch.py).
 - path_publisher: builds those two paths from TF.
 - teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
 - record:=true: records the run with `record_run` into ./bags/<date>_<run_name>/
@@ -32,9 +35,12 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir")}
+        "camera", "bags_dir", "rviz_config", "slam")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
+    rviz_config = arg["rviz_config"]
+    if not os.path.isabs(rviz_config):
+        rviz_config = os.path.join(sar, "rviz", rviz_config)
 
     actions = [
         IncludeLaunchDescription(
@@ -59,13 +65,20 @@ def _launch(context):
         TimerAction(period=5.0, actions=[Node(
             package="rviz2",
             executable="rviz2",
-            arguments=["-d", os.path.join(sar, "rviz", "stage0.rviz")],
+            arguments=["-d", rviz_config],
             parameters=[{"use_sim_time": True}],
             # The viewer stays on the GPU even when the server needs llvmpipe.
             additional_env={"LIBGL_ALWAYS_SOFTWARE": "0"},
             output="screen",
         )]),
     ]
+
+    if _is_true(arg["slam"]):
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory("mecanum_slam"), "launch", "slam.launch.py")),
+            launch_arguments={"use_sim_time": "true"}.items(),
+        ))
 
     if _is_true(arg["teleop"]):
         actions.append(IncludeLaunchDescription(
@@ -111,5 +124,9 @@ def generate_launch_description():
                               description="Also record the RGB-D camera (~8 MB/s)"),
         DeclareLaunchArgument("bags_dir", default_value="bags",
                               description="Where recordings go, relative to the launch cwd"),
+        DeclareLaunchArgument("rviz_config", default_value="stage0.rviz",
+                              description="RViz file in sar_bringup/rviz, or an absolute path"),
+        DeclareLaunchArgument("slam", default_value="false",
+                              description="Also start our SLAM node (mecanum_slam)"),
         OpaqueFunction(function=_launch),
     ])

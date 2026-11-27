@@ -1,12 +1,13 @@
-# Stage 2: scan matching (LiDAR odometry), offline
+# Stage 2: scan matching (LiDAR odometry)
 
 2026-11-27 · branch `slam` · roadmap: [docs/SLAM_PLAN.md](../docs/SLAM_PLAN.md) ·
 previous: [Stage 1 mapping](stage1_mapping.md) · [Stage 0 baseline](stage0_odometry_baseline.md)
 
 Stage 1 showed the map is only as good as the poses. Stage 2 estimates the poses itself:
 it lines up each new LiDAR scan with what the robot saw just before, and uses wheel odometry
-only as a starting guess. This note covers the offline algorithm, run on the three Stage 0
-recordings; the ROS node is the next step of Stage 2.
+only as a starting guess. The first part of this note covers the offline algorithm, run on
+the three Stage 0 recordings; the second part ([The ROS node](#the-ros-node)) runs the same
+algorithm live in ROS.
 
 ## How it works
 
@@ -65,8 +66,77 @@ Images (trajectories, error along the run, map):
   messages and the scans blurs the ground-truth-pose map slightly, while scan matching places
   each scan by its own walls. To check when it matters.
 
+## The ROS node
+
+`src/mecanum_slam/mecanum_slam/slam_node.py` (launch: `ros2 launch mecanum_slam
+slam.launch.py`) runs the same `LidarOdometry` on live data:
+
+- **Inputs:** `/scan`, and the odometry pose at each scan's timestamp from TF
+  (`odom → base_footprint`).
+- **Outputs:** `/map` (occupancy grid drawn from **keyframe scans only**, published every
+  second), `/slam/pose` (estimate after each scan), and TF `map → odom`, the correction on
+  top of odometry, as AMCL and slam_toolbox publish it.
+- **Map frame:** (0, 0, 0) is where the robot starts.
+- Decisions taken with the user: map origin at the start, keyframes only in the map, publish
+  `/slam/pose`, test by replay and one live run.
+
+### Testing it
+
+- `tools/slam/replay_slam.sh bags/<run> [rate]`: replays a recording through ROS with the
+  node running, records its output (`<run>/slam_replay/`) and scores it with
+  `tools/eval/ate.py --estimate-tf map:base_footprint` (new option: the estimate is read from
+  TF, `map → odom → base_footprint`, as any ROS consumer would read it).
+- Live: `ros2 launch sar_bringup stage0.launch.py slam:=true rviz_config:=stage2.rviz`
+  (new options) starts the simulator, the node and RViz with the SLAM map
+  (`sar_bringup/rviz/stage2.rviz`), and you drive with teleop.
+
+### Results
+
+Replays at 3× speed, position read through TF:
+
+| Run | Offline ATE | ROS node ATE (first / best) | Max error | Scans used |
+|---|---|---|---|---|
+| `maze1_ideal` | 0.015 m | **0.015 / 0.014 m** | 0.08 m | all but the first |
+| `maze1_stress` | 0.035 m | **0.035 / 0.018 m** | 0.08 m | all |
+| `maze1_stress_bias` | 0.027 m | **0.027 / 0.021 m** | 0.08 m | all but the first |
+
+The node reproduces the offline result exactly. The only scan it drops is the very first,
+which arrives before any odometry.
+
+Live run in the simulator (driven with teleop on `maze_1_6x5`, map scored against the true
+map, map frame = world frame because the robot spawns at the world origin):
+**wall precision 1.000, wall recall 1.000, free IoU 0.946**, with single walls on the true
+walls everywhere ([image](stage2/live_run_map.png)). The 1.000s are helped by the scorer's
+one-cell (5 cm) tolerance; the image shows no doubled walls.
+
+### Problems found and fixed on the way
+
+Each of these first showed up as wrong numbers, and was traced before trusting any result:
+
+1. **Two clocks during replay.** `ros2 bag play --clock` adds a clock from the recording's
+   wall-clock receive times, while the recordings already contain the simulator's `/clock`.
+   The node's time jumped between the two and TF dropped its history. Fixed: replay without
+   `--clock`.
+2. **The node blocked itself.** Waiting for odometry inside the scan callback stopped TF from
+   being received (and the scan always arrives a few ms before its odometry), so most scans
+   were lost. Fixed: scans wait in a queue, processed as soon as their odometry is in TF; the
+   TF listener has its own thread.
+3. **The replay script didn't stop the node.** Background jobs of a non-interactive bash
+   script ignore SIGINT, and `ros2 launch` keeps that, so nodes from earlier replays kept
+   running and published `map → odom` together with the current one. That corrupted two
+   replays (errors up to 3.9 m). Fixed: SIGTERM for the launch, a forced stop after 10 s,
+   and the script refuses to start (and fails at the end) if a live SLAM node exists
+   (`pgrep -x -r R,S,D slam_node`: by process name, live processes only, because the
+   container keeps dead "zombie" entries).
+4. **Spikes when reading the pose through TF.** `map → odom` was published after each scan
+   *and* re-published from a 20 Hz timer, stamped 0.1 s in the future. With two stamping
+   rules, an old correction could carry a later stamp than a new one, and TF blended them:
+   spikes of up to 0.36 m after large corrections, while `/slam/pose` was right. Fixed (user's
+   choice): publish once per scan, stamped with that scan's time. TF now equals `/slam/pose`.
+   Cost: a reader asking for "now" gets a correction up to one scan (0.2 s) old; Nav2 handles
+   that with `transform_tolerance` (Stage 5).
+
 ## Next
 
-- Stage 2, second step: a ROS node that runs this live (or on a replayed recording) and
-  publishes the map and the `map → odom` transform.
-- Stage 3 (pose graph + loop closure) targets the slow drift seen above.
+- Stage 3 (pose graph + loop closure) targets the slow drift seen above: errors of up to
+  8 cm mid-run that nothing pulls back when the robot returns to a known place.
