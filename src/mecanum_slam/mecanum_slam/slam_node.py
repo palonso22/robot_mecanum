@@ -1,16 +1,21 @@
-"""ROS node: our SLAM, live. Stage 2 version: LiDAR odometry (no loop closure yet).
+"""ROS node: our SLAM, live. Stage 3: LiDAR odometry + pose graph + loop closure (slam.py).
 
 Inputs:
 - `/scan` (best effort, like the simulator publishes it);
 - TF `odom → base_footprint` (wheel odometry) and the static `base_footprint → laser`.
 
-Per scan: look up the odometry pose at the scan's timestamp, run
-`LidarOdometry.update()` (predict with odometry, correct with ICP against recent keyframes),
-and when a new keyframe is taken, draw that scan into the occupancy grid.
+Per scan: look up the odometry pose at the scan's timestamp and run `Slam.update()`
+(predict with odometry, correct with ICP against recent keyframes; on a new keyframe, look
+for a loop closure and, if one is accepted, optimise the pose graph). A new keyframe's scan
+is drawn into the occupancy grid; after an optimisation every keyframe has moved, so the
+grid is rebuilt from all keyframe scans at their corrected poses, at most every
+`map_rebuild_period_s` (a rebuild takes ~6 ms per keyframe: ~1.5 s for 250).
 
 Outputs:
 - `/map` (nav_msgs/OccupancyGrid, reliable + transient local, every `map_period_s`): built
   from keyframe scans only. -1 = unknown, 0–100 = occupancy probability in %.
+- `/slam/graph` (visualization_msgs/MarkerArray): keyframes (dots), sequential edges (blue
+  lines) and loop-closure edges (magenta lines), republished on every new keyframe.
 - TF `map → odom`: the correction that, applied on top of odometry, gives our estimate:
   map→odom = estimate ⊕ inverse(odometry). Odometry keeps publishing the smooth
   `odom → base_footprint`; we only publish the slowly changing correction above it (as AMCL
@@ -28,17 +33,19 @@ import math
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import Point, PoseStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
 
 from mecanum_slam.grid import OccupancyGrid as Grid
-from mecanum_slam.lidar_odometry import Config, LidarOdometry, scan_points
+from mecanum_slam.lidar_odometry import Config, scan_points
 from mecanum_slam.se2 import compose, inverse
+from mecanum_slam.slam import Slam, SlamConfig
 
 
 def _yaw(q):
@@ -66,8 +73,13 @@ class SlamNode(Node):
             max_correction_distance=p("max_correction_distance", 0.3),
             max_correction_angle=p("max_correction_angle", 0.3),
         )
-        self.lo = LidarOdometry(config)
-        self.grid = Grid(resolution=p("resolution", 0.05))
+        self.slam = Slam(SlamConfig(front_end=config, loop_closure=p("loop_closure", True)))
+        self.resolution = p("resolution", 0.05)
+        self.rebuild_period = p("map_rebuild_period_s", 5.0)
+        self.grid = Grid(resolution=self.resolution)
+        self.keyframe_ranges = []          # per keyframe: (ranges, angles, range_min, range_max)
+        self.map_dirty = False             # keyframes moved since the grid was built
+        self.last_rebuild = None
         self.mount = None                  # LiDAR pose on the robot, from TF
         self.map_to_odom = (0.0, 0.0, 0.0)
         self.pending = collections.deque(maxlen=50)   # scans waiting for their odometry
@@ -83,11 +95,13 @@ class SlamNode(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_pub = self.create_publisher(OccupancyGrid, "/map", map_qos)
         self.pose_pub = self.create_publisher(PoseStamped, "/slam/pose", 10)
+        self.graph_pub = self.create_publisher(MarkerArray, "/slam/graph", map_qos)
         self.create_subscription(LaserScan, scan_topic, self.on_scan, qos_profile_sensor_data)
         self.create_timer(p("map_period_s", 1.0), self.publish_map)
         self.create_timer(0.05, self.process_pending)
-        self.get_logger().info(f"Our SLAM (scan matching) on {scan_topic}: publishing /map, "
-                               f"{self.map_frame} -> {self.odom_frame}, /slam/pose")
+        self.get_logger().info(f"Our SLAM (scan matching + loop closure) on {scan_topic}: "
+                               f"publishing /map, {self.map_frame} -> {self.odom_frame}, "
+                               "/slam/pose, /slam/graph")
 
     def _lookup(self, parent, child, stamp):
         """(x, y, yaw) of `child` in `parent` at `stamp`, without waiting."""
@@ -132,16 +146,25 @@ class SlamNode(Node):
         angles = msg.angle_min + msg.angle_increment * np.arange(len(msg.ranges))
         ranges = np.asarray(msg.ranges, dtype=float)
         points = scan_points(ranges, angles, msg.range_min, msg.range_max, self.mount)
-        step = self.lo.update(points, odom)
+        step = self.slam.update(points, odom)
         self.scans += 1
-        if step.reason and step.reason != "first scan":
+        if not step.matched and self.scans > 1:
             self.fallbacks += 1
-            self.get_logger().info(f"scan {self.scans}: kept odometry ({step.reason}); "
+            self.get_logger().info(f"scan {self.scans}: kept odometry; "
                                    f"{self.fallbacks} fallbacks so far",
                                    throttle_duration_sec=2.0)
         if step.new_keyframe:
-            self.grid.integrate(compose(step.pose, self.mount), ranges, angles,
-                                msg.range_min, msg.range_max)
+            self.keyframe_ranges.append((ranges, angles, msg.range_min, msg.range_max))
+            if step.optimised:
+                c = step.closure
+                self.map_dirty = True
+                self.get_logger().info(
+                    f"loop closure {len(self.slam.closures)}: keyframe {c.k} -> {c.j} "
+                    f"(score {c.score:.2f}, inliers {c.inlier_ratio:.2f}); graph optimised")
+            if not self.map_dirty:
+                self.grid.integrate(compose(self.slam.graph.poses[-1], self.mount), ranges,
+                                    angles, msg.range_min, msg.range_max)
+            self.publish_graph(msg.header.stamp)
         self.map_to_odom = compose(step.pose, inverse(odom))
         self.publish_tf(msg.header.stamp)
         pose = PoseStamped()
@@ -161,7 +184,46 @@ class SlamNode(Node):
         _set_yaw(tf.transform.rotation, self.map_to_odom[2])
         self.tf_broadcaster.sendTransform(tf)
 
+    def rebuild_map(self):
+        """Redraw every keyframe scan at its current (optimised) pose."""
+        grid = Grid(resolution=self.resolution)
+        for pose, (ranges, angles, rmin, rmax) in zip(self.slam.graph.poses,
+                                                       self.keyframe_ranges):
+            grid.integrate(compose(pose, self.mount), ranges, angles, rmin, rmax)
+        self.grid = grid
+        self.map_dirty = False
+        self.last_rebuild = self.get_clock().now()
+
+    def publish_graph(self, stamp):
+        poses = self.slam.graph.poses
+        markers = MarkerArray()
+        for mid, (ns, kind, color, width) in enumerate((
+                ("keyframes", Marker.SPHERE_LIST, (0.1, 0.4, 0.9), 0.06),
+                ("sequential", Marker.LINE_LIST, (0.1, 0.4, 0.9), 0.015),
+                ("loop", Marker.LINE_LIST, (0.9, 0.1, 0.8), 0.02))):
+            m = Marker()
+            m.header.stamp = stamp
+            m.header.frame_id = self.map_frame
+            m.ns, m.id, m.type, m.action = ns, mid, kind, Marker.ADD
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = m.scale.z = width
+            m.color.r, m.color.g, m.color.b = color
+            m.color.a = 1.0
+            if ns == "keyframes":
+                pairs = [(q,) for q in range(len(poses))]
+            else:
+                pairs = [(e.i, e.j) for e in self.slam.graph.edges
+                         if (e.kind == "loop") == (ns == "loop")]
+            m.points = [Point(x=poses[q][0], y=poses[q][1], z=0.05) for pair in pairs
+                        for q in pair]
+            markers.markers.append(m)
+        self.graph_pub.publish(markers)
+
     def publish_map(self):
+        if self.map_dirty and (self.last_rebuild is None or (
+                self.get_clock().now() - self.last_rebuild).nanoseconds
+                >= self.rebuild_period * 1e9):
+            self.rebuild_map()
         if self.grid.origin is None:
             return
         msg = OccupancyGrid()

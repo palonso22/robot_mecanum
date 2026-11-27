@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Replay a recorded run through ROS with our SLAM node, record what it publishes, score it.
 #
-#   tools/slam/replay_slam.sh bags/<run> [rate]
+#   tools/slam/replay_slam.sh bags/<run> [rate] [output folder, default <run>/slam_replay]
 #
 # 1. starts `ros2 launch mecanum_slam slam.launch.py use_sim_time:=true`;
 # 2. records /tf, /tf_static, /slam/pose and /ground_truth/odom into <run>/slam_replay/bag;
@@ -16,7 +16,7 @@ set -o pipefail
 RUN="${1:?usage: $0 bags/<run> [rate]}"
 RATE="${2:-1}"
 RUN="${RUN%/}"
-OUT="$RUN/slam_replay"
+OUT="${3:-$RUN/slam_replay}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 [[ -f "$RUN/bag/metadata.yaml" ]] || { echo "no recording at $RUN/bag"; exit 1; }
 [[ -e "$OUT" ]] && { echo "$OUT already exists; remove it to replay again"; exit 1; }

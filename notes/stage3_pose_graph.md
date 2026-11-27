@@ -125,9 +125,48 @@ rotated. If so, the fix
 belongs in the front end (de-skew scans with odometry, or no keyframes mid-turn), not in
 the graph.
 
+## The ROS node
+
+`src/mecanum_slam/mecanum_slam/slam_node.py` now runs the full `Slam` (front end + pose
+graph + loop closure) instead of Stage 2's `LidarOdometry`. Same inputs and outputs as in
+Stage 2, plus:
+
+- **`/slam/graph`** (MarkerArray, reliable + transient local): keyframes (blue dots),
+  sequential edges (blue lines), loop closures (magenta lines), republished on every new
+  keyframe.
+- **Map rebuild:** a new keyframe's scan is drawn into the grid as before. After an
+  optimisation every keyframe has moved, so the grid is redrawn from all keyframe scans at
+  their corrected poses, at most every `map_rebuild_period_s` (5 s): a rebuild costs ~6 ms
+  per keyframe, ~1.3 s for 230.
+- Each accepted closure is logged (`loop closure N: keyframe k -> j`).
+- New parameters: `loop_closure` (default true), `map_rebuild_period_s`.
+
+Speed, one run alone (offline, `maze1_stress_bias`): **57 ms per scan** on average, against
+200 ms between scans. A keyframe with loop-closure attempts takes longer; the node's scan
+queue absorbs those peaks.
+
+### Testing it
+
+- `tools/slam/replay_slam.sh bags/<run> [rate] [output folder]` (new optional output
+  folder, so Stage 2's `slam_replay/` is kept).
+- `tools/slam/watch_replay.sh bags/<run> [rate]` (new): node + RViz with
+  `sar_bringup/rviz/stage3.rviz` (Stage 2's view plus the pose graph), plays the recording
+  and leaves RViz open on the final map.
+
+Replay of `maze1_stress_bias` at 3× speed, position read through TF (`map → base_footprint`):
+
+| | Offline (final) | ROS node (first / best) | Max error | Closures | Scans used |
+|---|---|---|---|---|---|
+| Stage 2 | 0.027 m | 0.027 / 0.021 m | 0.08 m | — | all but the first |
+| Stage 3 | 0.014 m | **0.010 / 0.007 m** | 0.032 m | 109 (offline 110) | all but the first |
+
+The node reproduces the offline result. It was also watched in RViz (`watch_replay.sh`,
+2× speed): the graph grows, loop closures appear in bursts when the robot drives back
+through mapped corridors, and the map is redrawn after them. Not done yet: a live run in the
+simulator.
+
 ## Next
 
-- ROS node: `/slam/graph` markers (nodes, sequential and loop edges), map rebuilt from the
-  keyframes after each optimisation, replay + live run, as for Stage 2.
-- Measure the time per scan alone and speed up the correlative search if needed.
+- A live run in the simulator (`ros2 launch sar_bringup stage0.launch.py slam:=true
+  rviz_config:=stage3.rviz`), driving loops with teleop.
 - Come back to the `maze1_ideal` regression (turning-scan hypothesis above).
