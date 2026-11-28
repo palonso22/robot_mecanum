@@ -143,6 +143,7 @@ def _launch_simulation(context):
             "rviz": "false",
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
+            "rgbd_camera": LaunchConfiguration("rgbd_camera"),
             "use_sim_time": LaunchConfiguration("use_sim_time"),
         }.items(),
     )
@@ -230,6 +231,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "motion_bias", default_value="false",
             description="Enable the uncalibrated motor drift model"),
+        DeclareLaunchArgument(
+            "rgbd_camera", default_value="true",
+            description="Spawn the RGB-D camera (false: LiDAR only, much less CPU)"),
         DeclareLaunchArgument(
             "use_sim_time", default_value="true", description="Use the simulation clock"),
         DeclareLaunchArgument(

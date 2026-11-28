@@ -19,11 +19,15 @@ Outputs:
 - TF `map → odom`: the correction that, applied on top of odometry, gives our estimate:
   map→odom = estimate ⊕ inverse(odometry). Odometry keeps publishing the smooth
   `odom → base_footprint`; we only publish the slowly changing correction above it (as AMCL
-  and slam_toolbox do). Published once per scan, stamped with that scan's own time, so TF
-  gives exactly the pose in /slam/pose. (An earlier version also re-published it from a timer,
-  stamped 0.1 s in the future; mixing the two stamps made TF blend old and new corrections and
-  show spikes of up to 0.36 m after large corrections.) Consumers that ask TF for "now" need a
-  small tolerance, up to one scan period (Nav2: `transform_tolerance`).
+  and slam_toolbox do). Published once per scan, stamped with that scan's time plus
+  `tf_future_s` (0.1 s, like AMCL's `transform_tolerance` and slam_toolbox's
+  `transform_timeout`). Without it, Nav2's controller asks TF for map→odom at the latest
+  odometry time, which is newer than the last scan, and TF refuses to extrapolate into the
+  future ("Controller patience exceeded"). The correction changes slowly, so using it 0.1 s
+  early costs nothing; TF then gives the /slam/pose estimate 0.1 s later than its stamp.
+  (An earlier version published both scan-stamped and timer-stamped future transforms; mixing
+  the two stamps made TF blend old and new corrections and show spikes of up to 0.36 m after
+  large corrections. Only one kind of stamp is used now.)
 - `/slam/pose` (geometry_msgs/PoseStamped): the estimate after each scan.
 
 The map frame is defined by the robot's first pose: (0, 0, 0) is where it started.
@@ -37,6 +41,7 @@ from geometry_msgs.msg import Point, PoseStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.duration import Duration
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
@@ -76,6 +81,7 @@ class SlamNode(Node):
         self.slam = Slam(SlamConfig(front_end=config, loop_closure=p("loop_closure", True)))
         self.resolution = p("resolution", 0.05)
         self.rebuild_period = p("map_rebuild_period_s", 5.0)
+        self.tf_future = Duration(seconds=p("tf_future_s", 0.1))
         self.grid = Grid(resolution=self.resolution)
         self.keyframe_ranges = []          # per keyframe: (ranges, angles, range_min, range_max)
         self.map_dirty = False             # keyframes moved since the grid was built
@@ -175,9 +181,9 @@ class SlamNode(Node):
         self.pose_pub.publish(pose)
 
     def publish_tf(self, scan_stamp):
-        """Send map→odom stamped with the scan it was computed from."""
+        """Send map→odom stamped with the scan it was computed from, plus `tf_future_s`."""
         tf = TransformStamped()
-        tf.header.stamp = scan_stamp
+        tf.header.stamp = (Time.from_msg(scan_stamp) + self.tf_future).to_msg()
         tf.header.frame_id = self.map_frame
         tf.child_frame_id = self.odom_frame
         tf.transform.translation.x, tf.transform.translation.y = self.map_to_odom[:2]

@@ -144,6 +144,7 @@ def _launch_robot(context, xacro_path, profile_config, after_spawn):
         "robot_name:=rosmaster_x3",
         "prefix:=",
         f"render_sensors:={render_sensors}",
+        f"render_camera:={LaunchConfiguration('rgbd_camera').perform(context)}",
         f"use_ros2_control:={LaunchConfiguration('use_ros2_control').perform(context)}",
     ]
     command.extend(f"{key}:={profile[key]}" for key in MOTION_PROFILE_KEYS)
@@ -217,7 +218,6 @@ def _camera_adapter(context, pkg_gz):
     get_logger("rosmaster_gazebo_sensor_profile").info(
         f"Using '{profile_name}' sensor profile from {profile_config}")
 
-    render_sensors = LaunchConfiguration("render_sensors")
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context)
     camera_adapter = Node(
         package="yahboom_rosmaster_gazebo",
@@ -237,9 +237,16 @@ def _camera_adapter(context, pkg_gz):
         # in #49 a multithreaded product took 8.5 cores and cut the real-time
         # factor to 0.77.
         additional_env={"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
-        condition=IfCondition(render_sensors),
+        condition=IfCondition(_camera_on()),
     )
     return [camera_adapter]
+
+
+def _camera_on():
+    """True when the RGB-D camera is spawned: rendering sensors on and rgbd_camera on."""
+    return PythonExpression([
+        "'", LaunchConfiguration("render_sensors"), "'.lower() in ('true', '1', 'yes') and '",
+        LaunchConfiguration("rgbd_camera"), "'.lower() in ('true', '1', 'yes')"])
 
 
 def _rviz_config_for_platform(default_rviz):
@@ -589,6 +596,12 @@ def generate_launch_description():
     # which macOS forbids (NSWindow is main-thread only) and which segfaults the
     # server as soon as a gpu_lidar or rgbd_camera spawns. Default those sensors
     # off on macOS so the rest of the simulation runs.
+    declare_rgbd_camera = DeclareLaunchArgument(
+        "rgbd_camera", default_value="true", choices=["true", "false"],
+        description=(
+            "Spawn the RGB-D camera (with render_sensors). false keeps the LiDAR and skips "
+            "the camera, its image bridge, relays and adapter, which saves a lot of CPU"),
+    )
     declare_render_sensors = DeclareLaunchArgument(
         "render_sensors",
         default_value="false" if platform.system() == "Darwin" else "true",
@@ -731,7 +744,7 @@ def generate_launch_description():
             ("/cam_1/depth_image", "/internal/cam_1/depth/image_raw"),
         ],
         output="screen",
-        condition=IfCondition(render_sensors),
+        condition=IfCondition(_camera_on()),
     )
 
     # Best Effort matches the physical robot's qos_profile_sensor_data for
@@ -754,13 +767,15 @@ def generate_launch_description():
     color_image_qos_relay = _sensor_qos_relay(
         "color_image_qos_relay", "Image",
         "/internal/cam_1/color/image_raw", "/cam_1/color/image_raw",
-        condition=IfCondition(render_sensors))
+        condition=IfCondition(_camera_on()))
     color_camera_info_qos_relay = _sensor_qos_relay(
         "color_camera_info_qos_relay", "CameraInfo",
-        "/internal/cam_1/color/camera_info", "/cam_1/color/camera_info")
+        "/internal/cam_1/color/camera_info", "/cam_1/color/camera_info",
+        condition=IfCondition(_camera_on()))
     depth_camera_info_qos_relay = _sensor_qos_relay(
         "depth_camera_info_qos_relay", "CameraInfo",
-        "/internal/cam_1/depth/camera_info", "/cam_1/depth/camera_info")
+        "/internal/cam_1/depth/camera_info", "/cam_1/depth/camera_info",
+        condition=IfCondition(_camera_on()))
     scan_qos_relay = _sensor_qos_relay(
         "scan_qos_relay", "LaserScan", "/internal/scan", "/scan")
 
@@ -876,6 +891,7 @@ def generate_launch_description():
         declare_gui,
         declare_headless,
         declare_render_sensors,
+        declare_rgbd_camera,
         declare_use_ros2_control,
         declare_motion_bias,
         declare_motion_profile,

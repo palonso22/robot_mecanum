@@ -53,6 +53,11 @@ def generate_launch_description():
         default_value="false",
         description="Enable motion bias / motor drift model"
     )
+    rgbd_camera_arg = DeclareLaunchArgument(
+        "rgbd_camera",
+        default_value="true",
+        description="Spawn the RGB-D camera (false: LiDAR only, much less CPU)"
+    )
     sensor_profile_arg = DeclareLaunchArgument(
         "sensor_profile",
         default_value="physical",
@@ -129,6 +134,7 @@ def generate_launch_description():
             "rviz": LaunchConfiguration("rviz"),
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
+            "rgbd_camera": LaunchConfiguration("rgbd_camera"),
             "sensor_profile": LaunchConfiguration("sensor_profile"),
             "sensor_seed": LaunchConfiguration("sensor_seed"),
             "cloud_strip_nan": LaunchConfiguration("cloud_strip_nan"),
@@ -148,6 +154,7 @@ def generate_launch_description():
         rviz_arg,
         motion_profile_arg,
         motion_bias_arg,
+        rgbd_camera_arg,
         sensor_profile_arg,
         sensor_seed_arg,
         cloud_strip_nan_arg,

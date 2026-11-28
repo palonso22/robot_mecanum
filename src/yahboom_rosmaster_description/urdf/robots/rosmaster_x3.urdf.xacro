@@ -12,6 +12,9 @@
        the Gazebo Fortress server cannot initialise on macOS. Set false there to
        keep the robot, its links and TF while omitting those two sensors. -->
   <xacro:arg name="render_sensors" default="true"/>
+  <!-- The RGB-D camera alone: false keeps the LiDAR but skips rendering the camera, the
+       most expensive sensor (for work that doesn't use it, e.g. navigation). -->
+  <xacro:arg name="render_camera" default="true"/>
   <!-- gz_ros2_control only reports joint state here; MecanumDrive owns motion.
        Activating a controller aborts the Gazebo server on macOS because
        ros2_control waits on a condition variable holding an unlocked mutex,
@@ -123,7 +126,7 @@
     mesh_xyz_offset="0 0 ${chassis_origin_z}"
     color_xyz_offset="-0.002168 0.025076052 -0.000140"
     color_rpy_offset="-0.000336 0.004697 0.003574"
-    enable_gz_sensor="${backend == 'fortress' and '$(arg render_sensors)' in ['true', 'True', '1']}"/>
+    enable_gz_sensor="${backend == 'fortress' and '$(arg render_sensors)' in ['true', 'True', '1'] and '$(arg render_camera)' in ['true', 'True', '1']}"/>
 
   <!-- Classic's CPU raycast starts each ray at range_min, so anything nearer is
        skipped rather than clamped. The chassis collision box spans x [-0.181,
