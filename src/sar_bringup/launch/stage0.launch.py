@@ -3,7 +3,8 @@
     ros2 launch sar_bringup stage0.launch.py [world:=maze_1_6x5.world]
         [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
-        [slam:=true rviz_config:=stage2.rviz] [nav:=true] [rgbd_camera:=false]
+        [slam:=true rviz_config:=stage2.rviz] [nav:=true] [explore:=true]
+        [rgbd_camera:=false]
 
 - Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
 - RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
@@ -14,6 +15,8 @@
   most expensive sensor; without it the simulation runs much faster. Not with camera:=true.
 - nav:=true: also starts Nav2 on our SLAM's map (nav.launch.py); needs slam:=true. Use
   rviz_config:=stage5.rviz to see the costmaps and send goals. Not together with teleop.
+- explore:=true: also starts the explorer (sar_exploration explorer_node), which drives to
+  frontiers until the map is complete and then returns to the start; needs nav:=true.
 - path_publisher: builds those two paths from TF.
 - teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
 - record:=true: records the run with `record_run` into ./bags/<date>_<run_name>/
@@ -39,7 +42,7 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera")}
+        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
     rviz_config = arg["rviz_config"]
@@ -88,6 +91,14 @@ def _launch(context):
     if _is_true(arg["nav"]):
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(sar, "launch", "nav.launch.py"))))
+
+    if _is_true(arg["explore"]):
+        actions.append(Node(
+            package="sar_exploration",
+            executable="explorer_node",
+            output="screen",
+            parameters=[{"use_sim_time": True}],
+        ))
 
     if _is_true(arg["teleop"]):
         actions.append(IncludeLaunchDescription(
@@ -141,5 +152,7 @@ def generate_launch_description():
                               description="Simulate the RGB-D camera (false: LiDAR only)"),
         DeclareLaunchArgument("nav", default_value="false",
                               description="Also start Nav2 on our SLAM's map (needs slam)"),
+        DeclareLaunchArgument("explore", default_value="false",
+                              description="Also start the frontier explorer (needs nav)"),
         OpaqueFunction(function=_launch),
     ])

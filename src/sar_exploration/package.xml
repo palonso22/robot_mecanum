@@ -5,7 +5,7 @@
   <version>0.1.0</version>
   <description>
     Autonomous exploration on the live SLAM map: frontier detection (frontiers.py, no ROS)
-    and, later, the explorer node that sends the chosen goals to Nav2.
+    and the explorer node that sends the chosen goals to Nav2.
   </description>
   <maintainer email="pabloalonsoxx@gmail.com">palonso22</maintainer>
   <license>Apache-2.0</license>
@@ -13,6 +13,15 @@
   <exec_depend>python3-numpy</exec_depend>
   <!-- scipy.ndimage (clusters, wall clearance), scipy.sparse.csgraph (driving distance) -->
   <exec_depend>python3-scipy</exec_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

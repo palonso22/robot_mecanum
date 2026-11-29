@@ -17,5 +17,7 @@ setup(
     description="Autonomous exploration: frontier detection and the explorer node.",
     license="Apache-2.0",
     tests_require=["pytest"],
-    entry_points={"console_scripts": []},
+    entry_points={"console_scripts": [
+        "explorer_node = sar_exploration.explorer_node:main",
+    ]},
 )
