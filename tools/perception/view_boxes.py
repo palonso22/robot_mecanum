@@ -10,8 +10,9 @@ robot, through `navigate_to_pose` (our navigator or Nav2), to `--per-box` viewpo
 each box, facing it:
 
 - candidates on circles of 0.8, 1.2 and 1.8 m round the box, every 15 degrees;
-- kept if the robot fits there (footprint circle 0.25 m clear of every wall and box) and
-  the camera sees the box (no wall crosses the line from the viewpoint to the box centre);
+- kept if it is open (0.30 m clear of every wall and box), reachable from the start
+  without squeezing through any gap under 0.36 m (checked on the exact geometry), and the
+  camera sees the box (no wall crosses the line from the viewpoint to the box centre);
 - per box, up to `--per-box` viewpoints spread as far apart in angle as possible, nearest
   distance first; boxes in order of distance, from wherever the robot is.
 
@@ -43,7 +44,12 @@ from detector_from_bag import world_boxes  # noqa: E402
 
 RADII = (0.8, 1.2, 1.8)
 STEP_DEG = 15
-CLEAR = 0.25
+CLEAR = 0.30                 # m around a viewpoint
+# m; gaps narrower than this are avoided on the way there. 0.45 (where gap mode starts)
+# left some boxes with no viewpoint at all: they stand in narrow passages on purpose.
+# 0.36 keeps 2-3 viewpoints per box in maze_1/2/3 and avoids the 0.275 and 0.33 m gaps.
+WIDE = 0.36
+GRID = 0.02                  # m, reachability grid
 
 
 def line_clear(tree, a, b, skip_radius, step=0.02):
@@ -54,10 +60,29 @@ def line_clear(tree, a, b, skip_radius, step=0.02):
     return len(pts) == 0 or tree.query(pts)[0].min() > 0.015
 
 
+def reachable_area(tree, pts, start=(0.0, 0.0)):
+    """(grid origin, boolean grid) of where the robot's centre can get from `start` with
+    WIDE/2 to every obstacle, i.e. without passing a gap under WIDE."""
+    from scipy import ndimage
+    lo, hi = pts.min(0) - 0.1, pts.max(0) + 0.1
+    xs, ys = np.arange(lo[0], hi[0], GRID), np.arange(lo[1], hi[1], GRID)
+    gx, gy = np.meshgrid(xs, ys)
+    d = tree.query(np.stack([gx.ravel(), gy.ravel()], 1))[0].reshape(gx.shape)
+    free = d >= WIDE / 2
+    labels, _ = ndimage.label(free)
+    si, sj = int((start[1] - lo[1]) / GRID), int((start[0] - lo[0]) / GRID)
+    return lo, labels == labels[si, sj]
+
+
 def viewpoints(world_path, per_box):
     walls, box_pts = world_obstacles(world_path)
-    everything = cKDTree(np.concatenate([walls, box_pts]))
+    pts = np.concatenate([walls, box_pts])
+    everything = cKDTree(pts)
     only_walls = cKDTree(walls)
+    lo, reach = reachable_area(everything, pts)
+    def reachable(p):
+        i, j = int((p[1] - lo[1]) / GRID), int((p[0] - lo[0]) / GRID)
+        return 0 <= i < reach.shape[0] and 0 <= j < reach.shape[1] and reach[i, j]
     out = []
     for name, bx, by, victim in world_boxes(world_path):
         cands = []
@@ -65,7 +90,7 @@ def viewpoints(world_path, per_box):
             for k in range(0, 360, STEP_DEG):
                 a = math.radians(k)
                 p = (bx + r * math.cos(a), by + r * math.sin(a))
-                if everything.query(p)[0] < CLEAR:
+                if everything.query(p)[0] < CLEAR or not reachable(p):
                     continue
                 if not line_clear(only_walls, p, (bx, by), 0.2):
                     continue

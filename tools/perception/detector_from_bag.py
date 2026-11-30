@@ -32,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "eval"))
 
-from bag_reader import _open, read_tf_trajectory, run_info  # noqa: E402
+from bag_reader import _open, read_odometry, read_tf_trajectory, run_info  # noqa: E402
 from trajectory import interpolate  # noqa: E402
 
 from sar_perception.detector import DetectorConfig, Intrinsics, detect  # noqa: E402
@@ -156,6 +156,9 @@ def main(argv=None):
     inside = (stamps >= slam.t[0]) & (stamps <= slam.t[-1])
     frames = [f for f, ok in zip(frames, inside) if ok]
     poses = interpolate(slam, stamps[inside])
+    # Ground truth too: the detector's own error (true pose) apart from SLAM's.
+    gt = read_odometry(args.run, ["/ground_truth/odom"])["/ground_truth/odom"]
+    gt_poses = interpolate(gt, np.clip(stamps[inside], gt.t[0], gt.t[-1]))
     boxes = world_boxes(args.world)
     cfg = DetectorConfig()
 
@@ -172,7 +175,10 @@ def main(argv=None):
                 dist = math.hypot(near[1] - mx, near[2] - my)
                 what = (("victim" if near[3] else "false victim") if dist < MATCH_RADIUS
                         else "nothing")
-                hits.append((t, mx, my, what, near[0], dist, b.depth))
+                tx, ty = to_map((gt_poses.x[n], gt_poses.y[n], gt_poses.yaw[n]),
+                                base_from_optical, b.point)
+                true_err = min(math.hypot(bx[1] - tx, bx[2] - ty) for bx in boxes)
+                hits.append((t, mx, my, what, near[0], dist, b.depth, true_err))
                 key = f"accepted: {what}"
             # Keep the clearest example of each outcome (biggest blob).
             if key not in examples or b.area > examples[key][3]:
@@ -193,7 +199,8 @@ def main(argv=None):
                   f"  near {what:>14}: {len(sel):4d}")
     for bname, bx, by, victim in boxes:
         sel = [h for h in hits if h[4] == bname and h[3] != "nothing"]
-        err = f", median error {np.median([h[5] for h in sel]):.3f} m" if sel else ""
+        err = (f", median error {np.median([h[5] for h in sel]):.3f} m with the SLAM pose, "
+               f"{np.median([h[7] for h in sel]):.3f} m with the true pose" if sel else "")
         print(f"  {bname:>17} ({'victim' if victim else 'false'}) at ({bx:.2f}, {by:.2f}): "
               f"{len(sel)} detections{err}")
 
