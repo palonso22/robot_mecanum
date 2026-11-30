@@ -1,6 +1,8 @@
 # Stage 6: stage5.rviz (SLAM map, Nav2 costmaps and path, exploration markers) plus the
 # colour camera image (/cam_1/color/image_raw), for runs with rgbd_camera:=true, and our
-# navigator's markers (/nav/markers: carrot, footprint projected ahead) for controller:=ours.
+# navigator's markers (/nav/markers: carrot, footprint projected ahead) for controller:=ours,
+# and the victims (/sar/markers: red cylinders = victims, blue cubes = boxes that aren't red,
+# spheres = not yet confirmed, dots = single detections) for perception:=true.
 # Keep the Camera display ENABLED in this file: a *disabled* Image display crashes RViz
 # Humble while the config loads (see stage5.rviz). Hide it at run time if needed, but
 # don't save the config with it unticked.
@@ -195,6 +197,18 @@ Visualization Manager:
       History Policy: Keep Last
       Reliability Policy: Reliable
       Value: /nav/markers
+    Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: Victims
+    Namespaces:
+      {}
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /sar/markers
     Value: true
   - Alpha: 0.4
     Class: rviz_default_plugins/Map

@@ -33,6 +33,8 @@ until grep -q "Back at the start\|Could not get back" $LOG || [ $SECONDS -ge $en
 done
 RUN=$(ls -td bags/*_$2 | head -1)
 python3 tools/exploration/save_map.py $RUN/live_map.npz
+# With perception:=true, the victims the robot reports (latched /sar/victims).
+[[ "$EXTRA" == *perception:=true* ]] && python3 tools/perception/save_victims.py $RUN/victims_live.json
 kill -INT $LAUNCH; wait $LAUNCH
 cp $LOG $RUN/launch.log
 grep "\[explorer\]" $LOG | sed 's/.*\[explorer\]: //' | grep -v "^Goal (\|seen; next"

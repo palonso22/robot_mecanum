@@ -29,7 +29,7 @@ explained ("why wasn't that a victim?"):
 What can't be checked in one frame (is there really an object there in the map? seen from
 several places?) is gate 5 and 6, in tracker.py.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -105,6 +105,40 @@ def red_mask(bgr, cfg):
     return mask
 
 
+def other_mask(bgr, cfg):
+    """Strongly coloured pixels that are *not* red (e.g. the blue false victims). Only to show
+    what the robot sees and ignores: a box-sized blob of this mask that passes gates 2-4 is a
+    **non-victim** (a box, but not red)."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    red = (h <= cfg.red_hue_low) | (h >= cfg.red_hue_high)
+    mask = ((s >= cfg.min_saturation) & (v >= cfg.min_value) & ~red).astype(np.uint8)
+    if cfg.open_px > 1:
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
+                                np.ones((cfg.open_px, cfg.open_px), np.uint8))
+    return mask
+
+
+def colour_name(bgr, bbox):
+    """Rough colour name of a blob from its median hue: for labels."""
+    u0, v0, w, h = bbox
+    hsv = cv2.cvtColor(bgr[v0:v0 + h, u0:u0 + w], cv2.COLOR_BGR2HSV)
+    hue = float(np.median(hsv[..., 0]))
+    for top, name in ((10, "red"), (25, "orange"), (35, "yellow"), (85, "green"),
+                      (100, "cyan"), (130, "blue"), (160, "purple"), (180, "red")):
+        if hue <= top:
+            return name
+    return "red"
+
+
+def other_colour_blobs(bgr, cfg=None):
+    """Bounding boxes (u0, v0, w, h) of other_mask blobs (display)."""
+    cfg = cfg or DetectorConfig()
+    n, _, stats, _ = cv2.connectedComponentsWithStats(other_mask(bgr, cfg), connectivity=8)
+    return [tuple(int(x) for x in stats[i][:4]) for i in range(1, n)
+            if stats[i][4] >= cfg.min_area_px]
+
+
 def _hidden_side(depth, bbox, box_depth, cfg):
     """Which side of blob i has something nearer right beside it: None/left/right/both."""
     u0, v0, w, h = bbox
@@ -119,17 +153,20 @@ def _hidden_side(depth, bbox, box_depth, cfg):
     return {0: None, 1: sides[0] if sides else None, 2: "both"}[len(sides)]
 
 
-def detect(bgr, depth, intrinsics, cfg=None, base_from_optical=None):
+def detect(bgr, depth, intrinsics, cfg=None, base_from_optical=None, mask=None):
     """All red blobs of one frame, accepted ones with `rejected_by` None.
 
     bgr: (H, W, 3) uint8. depth: (H, W) float metres (0, NaN or inf = no reading), registered
     to the colour image. base_from_optical: optional 4x4 transform from the camera's optical
     frame to the robot's base_footprint (z up, z = 0 on the floor), for the floor check.
+    mask: another colour mask instead of red (other_mask: find the non-victim boxes with
+    the same geometry gates).
     """
     cfg = cfg or DetectorConfig()
     k = intrinsics
     height, width = depth.shape
-    mask = red_mask(bgr, cfg)
+    if mask is None:
+        mask = red_mask(bgr, cfg)
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
     blobs = []
     for i in range(1, n):

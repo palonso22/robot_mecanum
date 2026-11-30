@@ -8,7 +8,7 @@ For every camera frame: sar_perception.detector (gates 1-4), each accepted detec
 in `map` with the SLAM pose (recorded TF) and fed to sar_perception.tracker (gate 5: next to
 an occupied cell of the run's map; gate 6: multi-view confirmation). The recording has no
 /map, so gate 5 uses the map saved at the end of the run (<run>/live_map.npz); live (6c)
-it uses the current one.
+it uses the latest one, re-checking candidates on every map update.
 
 Prints the candidates and confirmed victims, and scores the victims with
 tools/eval/victims.py twice: as reported (map frame = world frame), and after the best-fit
@@ -88,7 +88,7 @@ def main(argv=None):
     raw, fitted = score(victims, boxes), score(aligned, boxes)
 
     print(f"{name}: {len(frames)} frames, {accepted} accepted detections, "
-          f"{tracker.rejected['map']} rejected by the map check, "
+          f"{len(tracker.floating)} floating candidates (gate 5), "
           f"{len(tracker.candidates)} candidates, {len(tracker.victims)} victims")
     for c in sorted(tracker.candidates, key=lambda c: -len(c.points)):
         x, y = c.position

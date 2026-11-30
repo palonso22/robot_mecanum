@@ -1,0 +1,91 @@
+"""Tests for sar_perception.lidar_boxes on synthetic scans (ray-cast against segments)."""
+import math
+
+import numpy as np
+import pytest
+
+from sar_perception.lidar_boxes import BoxConfig, find_boxes
+
+N = 720
+ANGLES = np.linspace(-math.pi, math.pi, N, endpoint=False)
+
+
+def raycast(segments, max_range=8.0):
+    """Ranges of a scan from the origin against line segments ((x1, y1), (x2, y2))."""
+    ranges = np.full(N, np.inf)
+    d = np.stack([np.cos(ANGLES), np.sin(ANGLES)], 1)
+    for (x1, y1), (x2, y2) in segments:
+        e = np.array([x2 - x1, y2 - y1])
+        den = d[:, 0] * (-e[1]) - d[:, 1] * (-e[0])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (x1 * (-e[1]) - y1 * (-e[0])) / den          # along the ray
+            s = (d[:, 0] * y1 - d[:, 1] * x1) / den          # along the segment
+        hit = (np.abs(den) > 1e-12) & (t > 0) & (s >= 0) & (s <= 1)
+        ranges = np.where(hit & (t < ranges), t, ranges)
+    ranges[ranges > max_range] = np.inf
+    return ranges
+
+
+def box(cx, cy, half=0.125, yaw=0.0):
+    c, s = math.cos(yaw), math.sin(yaw)
+    corners = [(cx + c * x - s * y, cy + s * x + c * y)
+               for x, y in ((half, half), (-half, half), (-half, -half), (half, -half))]
+    return [(corners[i], corners[(i + 1) % 4]) for i in range(4)]
+
+
+def corridor(width=0.8, length=6.0):
+    """Two long walls along x, `width` apart, centred on the sensor."""
+    h = width / 2
+    return [((-1.0, h), (length, h)), ((-1.0, -h), (length, -h))]
+
+
+def run(segments, **kw):
+    return find_boxes(raycast(segments), ANGLES, 0.05, 8.0, BoxConfig(**kw))
+
+
+def test_walls_alone_are_not_boxes():
+    assert run(corridor()) == []
+
+
+def test_box_seen_face_on():
+    boxes = run(corridor() + box(1.5, 0.0))
+    assert len(boxes) == 1 and boxes[0].kind == "face"
+    assert boxes[0].center == pytest.approx((1.5, 0.0), abs=0.02)
+
+
+def test_box_seen_on_a_corner():
+    boxes = run(corridor(1.2) + box(1.2, 0.0, yaw=math.radians(45)))
+    assert len(boxes) == 1 and boxes[0].kind == "corner"
+    assert boxes[0].center == pytest.approx((1.2, 0.0), abs=0.03)
+
+
+def test_box_off_to_the_side_shows_two_faces():
+    boxes = run(corridor(1.2) + box(1.0, 0.35))
+    assert len(boxes) == 1
+    assert boxes[0].center == pytest.approx((1.0, 0.35), abs=0.03)
+
+
+def test_wall_tip_end_on_is_not_a_box():
+    # A 2 cm thick wall ending 1 m ahead, seen end-on, in an open area.
+    tip = [((1.0, -0.01), (3.0, -0.01)), ((1.0, 0.01), (3.0, 0.01)), ((1.0, -0.01), (1.0, 0.01))]
+    boxes = run(tip + [((-1, 2), (5, 2)), ((-1, -2), (5, -2))])
+    assert all(b.center[0] > 2.9 for b in boxes)                # nothing at the tip
+
+
+def test_wall_segment_cut_by_a_nearer_object_is_not_a_box():
+    # A short stretch of far wall visible between two nearer pillars: its ends are hidden
+    # by nearer things, not standing in front: not a foreground object.
+    far = [((3.0, -2.0), (3.0, 2.0))]
+    pillars = box(1.5, 0.35, half=0.05) + box(1.5, -0.35, half=0.05)
+    boxes = run(far + pillars)
+    assert all(abs(b.center[0] - 3.0) > 0.3 for b in boxes)
+
+
+def test_long_wall_piece_is_not_a_box():
+    # A free-standing 0.6 m wall segment: too long for a box.
+    assert run([((1.0, -0.3), (1.0, 0.3)), ((1.02, -0.3), (1.02, 0.3))]) == []
+
+
+def test_two_boxes():
+    boxes = run(corridor(1.6) + box(1.2, 0.4) + box(2.2, -0.4))
+    assert sorted(round(b.center[0], 1) for b in boxes) == [1.2, 2.2]

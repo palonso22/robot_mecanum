@@ -3,9 +3,13 @@
 detector.py (gates 1-4) says "a red box seems to be here" for one frame. A single frame can
 be wrong; the tracker adds two gates that need more than one frame:
 
-5. **map check**: the detection must be within `map_radius` of an occupied cell of the SLAM
-   map. A real box is solid, so the LiDAR sees it too; a detection with no object under it
-   (a red reflection, a wrong depth) is "floating" and rejected.
+5. **map check**: a candidate is only confirmed while an occupied cell of the latest SLAM map
+   lies within `map_radius` of its position. A real box is solid, so the LiDAR sees it too;
+   a candidate with no object under it (a red reflection, a wrong depth) is "floating".
+   Checked on the *candidate*, and again on every map update (`update_map`), not on single
+   detections: live, a box glimpsed for the first time is often not in the map yet (our SLAM
+   draws it from keyframe scans, published once a second), and rejecting those detections
+   threw away exactly the rare first glimpses (46 % of them in a maze_3 run).
 6. **multi-view confirmation**: detections within `assoc_radius` of a candidate's position
    join it (the nearest one); otherwise they start a new **candidate**. A candidate becomes
    a **victim** once it has `min_detections` detections, seen from `min_viewpoints` robot
@@ -43,6 +47,7 @@ class Candidate:
     points: list = field(default_factory=list)       # (x, y) of each detection
     stamps: list = field(default_factory=list)
     viewpoints: list = field(default_factory=list)   # distinct camera positions (x, y)
+    in_map: bool = None                              # gate 5 on the latest map; None = no map
     confirmed: bool = False
     confirmed_at: float = None                       # stamp of confirmation
 
@@ -85,20 +90,44 @@ class Tracker:
     def __init__(self, cfg=None):
         self.cfg = cfg or TrackerConfig()
         self.candidates = []
-        self.rejected = {"map": 0}
+        self.grid = None
         self._next_id = 1
 
     @property
     def victims(self):
         return [c for c in self.candidates if c.confirmed]
 
+    @property
+    def floating(self):
+        """Unconfirmed candidates with nothing solid under them in the latest map."""
+        return [c for c in self.candidates if not c.confirmed and c.in_map is False]
+
+    def update_map(self, grid):
+        """A new map: re-check gate 5 for every unconfirmed candidate. Returns the
+        candidates this confirmed."""
+        self.grid = grid
+        done = []
+        for c in self.candidates:
+            if not c.confirmed:
+                self._check_map(c)
+                if self._ready(c):
+                    c.confirmed = True
+                    c.confirmed_at = c.stamps[-1]
+                    done.append(c)
+        return done
+
+    def _check_map(self, c):
+        if self.grid is not None:
+            c.in_map = near_occupied(self.grid, c.position, self.cfg.map_radius,
+                                     self.cfg.occupied)
+
     def add(self, stamp, xy, camera_xy, grid=None):
-        """One accepted detection (map frame). Returns (candidate or None, what happened):
-        "rejected: map", "new", "joined", "confirmed" (this detection confirmed it)."""
+        """One accepted detection (map frame). `grid`: the latest map, if it changed.
+        Returns (candidate, what happened): "new", "joined", "confirmed" (this detection
+        confirmed it)."""
         cfg = self.cfg
-        if grid is not None and not near_occupied(grid, xy, cfg.map_radius, cfg.occupied):
-            self.rejected["map"] += 1
-            return None, "rejected: map"
+        if grid is not None:
+            self.grid = grid
         best, best_d = None, cfg.assoc_radius
         for c in self.candidates:
             px, py = c.position
@@ -116,6 +145,7 @@ class Tracker:
         best.stamps.append(stamp)
         best.add_viewpoint(camera_xy, cfg.viewpoint_spacing)
         self._merge(best)
+        self._check_map(best)
         if not best.confirmed and self._ready(best):
             best.confirmed, best.confirmed_at = True, stamp
             what = "confirmed"
@@ -125,7 +155,8 @@ class Tracker:
         cfg = self.cfg
         return (len(c.points) >= cfg.min_detections
                 and len(c.viewpoints) >= cfg.min_viewpoints
-                and c.spread <= cfg.max_spread)
+                and c.spread <= cfg.max_spread
+                and c.in_map is not False)                  # no map yet: not checked
 
     def _merge(self, c):
         """Fold any other candidate now within assoc_radius of c into c."""

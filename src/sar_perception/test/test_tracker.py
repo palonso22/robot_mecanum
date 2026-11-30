@@ -57,14 +57,26 @@ def test_viewpoints_closer_than_the_spacing_count_once():
     assert tr.victims == []
 
 
-def test_floating_detection_is_rejected_by_the_map():
+def test_floating_candidate_is_not_confirmed():
+    # Red detections where the map has nothing solid: a candidate, never a victim.
     g = grid_with_box(1.0, 0.0)
     tr = Tracker()
-    c, what = tr.add(0.0, (1.0, 1.5), (0.0, 0.0), g)    # 1.4 m from any occupied cell
-    assert c is None and what == "rejected: map"
-    assert tr.rejected["map"] == 1 and tr.candidates == []
-    c, what = tr.add(0.1, (1.05, 0.02), (0.0, 0.0), g)
-    assert what == "new"
+    feed(tr, (1.0, 1.5), (0.0, 0.0), 5, grid=g)
+    feed(tr, (1.0, 1.5), (0.0, 0.6), 5, grid=g, t0=5.0)
+    (c,) = tr.candidates
+    assert not c.confirmed and c.in_map is False and tr.floating == [c]
+
+
+def test_box_drawn_into_the_map_later_confirms_the_candidate():
+    # Live, a box glimpsed for the first time is often not in the map yet: the candidate
+    # waits, and the map update that draws the box confirms it.
+    empty = grid_with_box(5.0, 5.0)                    # box far away: nothing at (1, 0)
+    tr = Tracker()
+    feed(tr, (1.0, 0.0), (0.0, 0.0), 3, grid=empty)
+    feed(tr, (1.0, 0.0), (0.0, 0.6), 3, grid=empty, t0=5.0)
+    assert tr.victims == []
+    done = tr.update_map(grid_with_box(1.0, 0.0))
+    assert len(done) == 1 and tr.victims == done
 
 
 def test_two_boxes_two_candidates():

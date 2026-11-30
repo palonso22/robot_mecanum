@@ -4,6 +4,7 @@
         [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
         [slam:=true rviz_config:=stage2.rviz] [nav:=true] [controller:=ours] [explore:=true]
+        [perception:=true]
         [rgbd_camera:=false] [camera_rate:=10]
 
 - Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
@@ -17,6 +18,8 @@
 - nav:=true: also starts Nav2 on our SLAM's map (nav.launch.py); needs slam:=true. Use
   rviz_config:=stage5.rviz to see the costmaps and send goals. Not together with teleop.
 - controller:=ours: with nav, our navigator (sar_navigation) instead of Nav2's controller.
+- perception:=true: also starts the victim detector + tracker (sar_perception
+  perception_node); needs slam:=true and rgbd_camera:=true (camera_rate:=10 is enough).
 - explore:=true: also starts the explorer (sar_exploration explorer_node), which drives to
   frontiers until the map is complete and then returns to the start; needs nav:=true.
 - path_publisher: builds those two paths from TF.
@@ -44,7 +47,7 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller")}
+        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
     rviz_config = arg["rviz_config"]
@@ -100,6 +103,14 @@ def _launch(context):
         actions.append(Node(
             package="sar_exploration",
             executable="explorer_node",
+            output="screen",
+            parameters=[{"use_sim_time": True}],
+        ))
+
+    if _is_true(arg["perception"]):
+        actions.append(Node(
+            package="sar_perception",
+            executable="perception_node",
             output="screen",
             parameters=[{"use_sim_time": True}],
         ))
@@ -160,6 +171,8 @@ def generate_launch_description():
                               description="With nav: nav2 (RPP) or ours (sar_navigation)"),
         DeclareLaunchArgument("camera_rate", default_value="30",
                               description="RGB-D camera frames per second"),
+        DeclareLaunchArgument("perception", default_value="false",
+                              description="Also start the victim detector + tracker"),
         DeclareLaunchArgument("explore", default_value="false",
                               description="Also start the frontier explorer (needs nav)"),
         OpaqueFunction(function=_launch),

@@ -168,3 +168,20 @@ def test_a_sliver_of_a_hidden_box_is_ignored():
     bgr, depth = wall_edge(bgr, depth, 1.0, 0, int(round(u_right - 0.02 * K.fx / 2.0)))
     blobs = run(bgr, depth)
     assert all(b.rejected_by == "width" for b in blobs)
+
+
+def test_blue_box_is_found_as_a_non_victim_with_the_other_mask():
+    from sar_perception.detector import colour_name, other_mask
+    bgr, depth = box(*scene(), z=1.5, color=BLUE)
+    cfg = DetectorConfig()
+    assert run(bgr, depth) == []                              # not a victim: never red
+    blobs = detect(bgr, depth, K, cfg, BASE_FROM_OPTICAL, mask=other_mask(bgr, cfg))
+    assert len(blobs) == 1 and blobs[0].accepted               # but a box of the right size
+    assert colour_name(bgr, blobs[0].bbox) == "blue"
+
+
+def test_red_box_is_not_in_the_other_mask():
+    from sar_perception.detector import other_mask
+    bgr, depth = box(*scene(), z=1.5)
+    cfg = DetectorConfig()
+    assert detect(bgr, depth, K, cfg, BASE_FROM_OPTICAL, mask=other_mask(bgr, cfg)) == []
