@@ -145,6 +145,7 @@ def _launch_robot(context, xacro_path, profile_config, after_spawn):
         "prefix:=",
         f"render_sensors:={render_sensors}",
         f"render_camera:={LaunchConfiguration('rgbd_camera').perform(context)}",
+        f"camera_rate:={LaunchConfiguration('camera_rate').perform(context)}",
         f"use_ros2_control:={LaunchConfiguration('use_ros2_control').perform(context)}",
     ]
     command.extend(f"{key}:={profile[key]}" for key in MOTION_PROFILE_KEYS)
@@ -602,6 +603,10 @@ def generate_launch_description():
             "Spawn the RGB-D camera (with render_sensors). false keeps the LiDAR and skips "
             "the camera, its image bridge, relays and adapter, which saves a lot of CPU"),
     )
+    declare_camera_rate = DeclareLaunchArgument(
+        "camera_rate", default_value="30",
+        description="RGB-D camera frames per second (10 renders a third as much as 30)",
+    )
     declare_render_sensors = DeclareLaunchArgument(
         "render_sensors",
         default_value="false" if platform.system() == "Darwin" else "true",
@@ -892,6 +897,7 @@ def generate_launch_description():
         declare_headless,
         declare_render_sensors,
         declare_rgbd_camera,
+        declare_camera_rate,
         declare_use_ros2_control,
         declare_motion_bias,
         declare_motion_profile,

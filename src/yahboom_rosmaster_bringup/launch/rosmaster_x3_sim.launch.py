@@ -58,6 +58,11 @@ def generate_launch_description():
         default_value="true",
         description="Spawn the RGB-D camera (false: LiDAR only, much less CPU)"
     )
+    camera_rate_arg = DeclareLaunchArgument(
+        "camera_rate",
+        default_value="30",
+        description="RGB-D camera frames per second"
+    )
     sensor_profile_arg = DeclareLaunchArgument(
         "sensor_profile",
         default_value="physical",
@@ -135,6 +140,7 @@ def generate_launch_description():
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
             "rgbd_camera": LaunchConfiguration("rgbd_camera"),
+            "camera_rate": LaunchConfiguration("camera_rate"),
             "sensor_profile": LaunchConfiguration("sensor_profile"),
             "sensor_seed": LaunchConfiguration("sensor_seed"),
             "cloud_strip_nan": LaunchConfiguration("cloud_strip_nan"),
@@ -155,6 +161,7 @@ def generate_launch_description():
         motion_profile_arg,
         motion_bias_arg,
         rgbd_camera_arg,
+        camera_rate_arg,
         sensor_profile_arg,
         sensor_seed_arg,
         cloud_strip_nan_arg,

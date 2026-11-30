@@ -144,6 +144,7 @@ def _launch_simulation(context):
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
             "rgbd_camera": LaunchConfiguration("rgbd_camera"),
+            "camera_rate": LaunchConfiguration("camera_rate"),
             "use_sim_time": LaunchConfiguration("use_sim_time"),
         }.items(),
     )
@@ -234,6 +235,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "rgbd_camera", default_value="true",
             description="Spawn the RGB-D camera (false: LiDAR only, much less CPU)"),
+        DeclareLaunchArgument(
+            "camera_rate", default_value="30",
+            description="RGB-D camera frames per second"),
         DeclareLaunchArgument(
             "use_sim_time", default_value="true", description="Use the simulation clock"),
         DeclareLaunchArgument(
