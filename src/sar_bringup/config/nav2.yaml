@@ -41,7 +41,10 @@ planner_server:
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
       motion_model_for_search: "MOORE"
-      cost_travel_multiplier: 2.0
+      # 4 (was 2, Stage 6): paths keep further from walls where there is room. At 2 the
+      # shortest path cut round wall tips ~12 cm from them (maze_2), leaving ~1 cm for the
+      # 0.22 m robot; narrow gaps stay plannable (only lethal/inscribed cells are closed).
+      cost_travel_multiplier: 4.0
       use_final_approach_orientation: false
       smoother:
         max_iterations: 1000
