@@ -6,7 +6,7 @@ previous: [Stage 5 navigation and exploration](stage5_navigation_exploration.md)
 Stage 6 adds the camera: find the victims (red boxes, 0.25 × 0.25 × 0.30 m) and ignore the
 false victims (blue boxes of the same size). It is split into 6a (a detector for single
 frames, offline), 6b (tracker: map check and multi-view confirmation, offline) and 6c (the
-live node). This note covers 6a, and the navigation work it needed first: the victim worlds
+live node). This note covers 6a and 6b, and the navigation work they needed first: the victim worlds
 put the boxes **in narrow passages**, and the Stage 5 setup could not drive there.
 
 ## The camera and the simulation speed
@@ -151,10 +151,54 @@ detection placed with the SLAM pose)
 maze_3: **a heading drift in 2 of 3 camera-on runs**, not a one-off. (A second maze_1
 recording, to see whether it repeats there, was interrupted by a restart: still to do.)
 
+## 6b: the tracker
+
+[tracker.py](../src/sar_perception/sar_perception/tracker.py) (no ROS, 9 tests) takes each
+accepted detection, placed in `map`, and adds the two gates that need more than one frame:
+
+5. **map check**: the detection must be within 0.2 m of an occupied cell of the SLAM map
+   (a real box is solid, so the LiDAR sees it too); otherwise it is "floating" and rejected;
+6. **multi-view confirmation**: a detection within 0.35 m of a candidate joins the nearest
+   one, else it starts a new **candidate**. A candidate becomes a **victim** after ≥ 5
+   detections from ≥ 2 camera positions ≥ 0.3 m apart, with a spread (median distance of
+   its detections to its position) under 0.15 m. Its position is the median of its
+   detections; candidates that come within 0.35 m of each other are merged.
+
+[tools/eval/victims.py](../tools/eval/victims.py) (6 tests) scores reported victims against
+the world: a red box with a victim within 0.25 m is found, other reports are false (near a
+blue box, or near nothing) or duplicates. [victims_from_bag.py](../tools/perception/victims_from_bag.py)
+runs detector + tracker over a recording and scores the victims twice: as reported, and
+after the best-fit rigid transform of the SLAM trajectory onto ground truth (to separate
+tracker error from SLAM drift). The recordings have no `/map`, so gate 5 uses the map saved
+at the end of each run.
+
+| Recording | Victims found | False | Median error, as reported | SLAM-aligned | SLAM best-fit rotation |
+|---|---|---|---|---|---|
+| maze_3 viewpoints | **3 / 3** | 0 | 2.4 cm | 1.4 cm | −0.5° |
+| maze_2 viewpoints | **3 / 3** | 0 | 7.3 cm | 2.5 cm | +1.7° |
+| maze_1 viewpoints | **2 / 2** | 0 | 14.0 cm | 1.9 cm | −2.9° |
+| maze_1 explorer, our navigator | **2 / 2** | 0 | 9.9 cm | 9.7 cm | −0.1° |
+| maze_1 explorer, DWB | **2 / 2** | 0 | 6.0 cm | 5.7 cm | −0.2° |
+
+Images: [maze_1 viewpoints](stage6/victims_maze1_views.png) ·
+[maze_1 explorer](stage6/victims_maze1_explore.png)
+
+- **Every red box became exactly one victim** (12 of 12 across 5 recordings), never split
+  in two, and no false victim. Each confirmed from 2–9 viewpoints, spread 0.4–5.7 cm.
+- **While only exploring** (the explorer drives where the LiDAR hasn't seen, not toward the
+  boxes), glimpses were enough: 6–33 detections per box from 2–3 places. Those views are
+  oblique or partly hidden, hence 6–12 cm after alignment.
+- **The rest of the error is SLAM's rotation**: up to 17 cm as reported, under 2.5 cm after
+  the best-fit alignment in the viewpoint runs. Still inside the 0.25 m match radius.
+- **Gate 5 never fired**: no recording has a floating detection. It is proven by its unit
+  tests only.
+
 ## Next
 
-- 6b: `tracker.py` (gate 5, the detection next to occupied map cells; gate 6, confirm a
-  victim after several detections from ≥ 2 viewpoints ≥ 0.3 m apart) and
-  `tools/eval/victims.py`, offline on these recordings.
-- Stage 3's open issue, the front-end's yaw jumps at turns, now matters for victim
-  positions.
+- 6c: the live perception node (detector + tracker on the camera and the current `/map`,
+  publishing `/sar/candidates`, `/sar/victims` and markers), run with the explorer and
+  scored with `victims.py`.
+- Stage 3's open issue, the front-end's yaw jumps at turns, decides how far victims are
+  from where the robot reports them (up to 17 cm here).
+- Still to do from 6a: a second maze_1 viewpoint recording, to see whether SLAM's 3–4°
+  rotation repeats there.

@@ -21,7 +21,6 @@ import argparse
 import math
 import os
 import sys
-import xml.etree.ElementTree as ET
 
 import matplotlib
 matplotlib.use("Agg")
@@ -33,6 +32,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "eval"))
 
 from bag_reader import _open, read_odometry, read_tf_trajectory, run_info  # noqa: E402
+from victims import world_boxes  # noqa: E402,F401  (also imported from here by view_boxes)
 from trajectory import interpolate  # noqa: E402
 
 from sar_perception.detector import DetectorConfig, Intrinsics, detect  # noqa: E402
@@ -40,23 +40,6 @@ from sar_perception.detector import DetectorConfig, Intrinsics, detect  # noqa: 
 COLOR, DEPTH = "/cam_1/color/image_raw", "/cam_1/depth/image_raw"
 INFO = "/cam_1/color/camera_info"
 MATCH_RADIUS = 0.3
-
-
-def world_boxes(world_path):
-    """[(name, x, y, is_victim)] of every cuadrado_* link in the world (world frame)."""
-    root = ET.parse(world_path).getroot()
-    out = []
-    for model in root.iter("model"):
-        mpose = [float(v) for v in (model.findtext("pose") or "0 0 0 0 0 0").split()]
-        for link in model.findall("link"):
-            name = link.get("name", "")
-            if not name.startswith("cuadrado_"):
-                continue
-            x, y = (float(v) for v in link.findtext("pose").split()[:2])
-            c, s = math.cos(mpose[5]), math.sin(mpose[5])
-            out.append((name, mpose[0] + c * x - s * y, mpose[1] + s * x + c * y,
-                        name.startswith("cuadrado_rojo")))
-    return out
 
 
 def _quat_matrix(q):
