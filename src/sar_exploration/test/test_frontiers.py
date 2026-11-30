@@ -136,15 +136,15 @@ def test_small_hole_is_ignored():
 
 
 def test_passage_narrower_than_robot_is_unreachable():
-    # 0.8 m room, robot fits; then a 0.4 m wide passage to unknown space: the cells in its
-    # middle are 0.175 m from the wall edges, less than the 0.2 m robot radius.
+    # 0.8 m room, robot fits; a 0.2 m wide passage (its middle cells are 0.075 m from the
+    # wall edges, less than the 0.15 m robot radius) into a second room open to unknown space.
     result, _ = run("""
-############
-#....#######
-#.R.......??
-#.........??
-#....#######
-############
+##############
+#....###....??
+#.R.........??
+#....###....??
+#....###....??
+##############
 """)
     assert len(result.frontiers) == 1
     f = result.frontiers[0]

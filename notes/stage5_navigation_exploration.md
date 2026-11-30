@@ -9,7 +9,7 @@ drive itself on the map SLAM is building: Nav2 plans and follows paths on the li
 (5a), a frontier finder decides where the unexplored space is (5b), and an explorer node
 keeps sending the robot to the best frontier until none is left, then brings it back to the
 start (5c). Result: **the robot maps maze_1 and maze_3 on its own** (100 % coverage, about
-2.5–3 minutes each), with no map given, never closer than 12 cm to a wall.
+2.5–3 minutes each), with no map given, never closer than 15 cm to a wall.
 
 ## 5a: Nav2 on our SLAM's map
 
@@ -122,7 +122,10 @@ Scored with `tools/exploration/explore_eval.py bags/<run> --reference <maze>.yam
   observed;
 - **map**: wall precision / wall recall / free IoU, as in the earlier stages;
 - **clearance**: the smallest distance between the robot's footprint (0.32 × 0.22 m, at its
-  ground-truth pose) and a true wall over the whole run; < 0 would be a collision;
+  ground-truth pose) and a true wall over the whole run; < 0 would be a collision. Measured
+  against the world's exact walls (`--world`: 2 cm plywood panels and 1 cm posts). *Corrected
+  in Stage 6: first measured against the 5 cm reference map, whose walls look up to a cell
+  thicker than the real panels, which gave 12.5 / 14.8 cm;*
 - **SLAM ATE** of `map → base_footprint` (recorded TF) against ground truth.
 
 | | maze_1 (6 × 5 m) | maze_3 (6 × 6 m) |
@@ -132,7 +135,7 @@ Scored with `tools/exploration/explore_eval.py bags/<run> --reference <maze>.yam
 | Blacklisted / Nav2 aborted | 0 / 0 | 1 / 0 |
 | **Coverage** | **100 %** | **100 %** |
 | Map (precision / recall / IoU) | 0.961 / 0.932 / 0.910 | 0.965 / 1.000 / 0.967 |
-| **Min clearance** | **12.5 cm**, never under 5 cm | **14.8 cm**, never under 5 cm |
+| **Min clearance** | **21.4 cm**, never under 5 cm | **15.1 cm**, never under 5 cm |
 | SLAM ATE (first / best), max | 0.009 / 0.008 m, 0.033 m | 0.017 / 0.012 m, 0.046 m |
 
 Times are simulated time. Images: [maze_1](stage5/explore_maze1.png) ·
@@ -150,7 +153,7 @@ true free space in magenta, and the ground-truth path coloured by footprint clea
   past it at a grazing angle, so the frontier stayed after the robot arrived. Blacklisted,
   and a moment later the robot saw into the room from a little further on; the final map
   has no unknown space there. That spot is also the run's closest approach to a wall
-  (14.8 cm). The earlier, unrecorded maze_3 runs behaved the same: 172–177 s to complete,
+  (15.1 cm). The earlier, unrecorded maze_3 runs behaved the same: 172–177 s to complete,
   one or no blacklisted goal.
 - **SLAM stays accurate while driving itself**: 1–2 cm ATE, under 5 cm at worst, with
   ideal wheels.

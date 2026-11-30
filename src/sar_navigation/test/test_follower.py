@@ -1,0 +1,227 @@
+"""Tests for sar_navigation.follower on synthetic LiDAR points with an obvious answer.
+
+Walls are drawn as dense points (what the LiDAR would return, in the robot's frame); the
+robot is a 0.32 x 0.22 m rectangle with a 3 cm margin.
+"""
+import math
+
+import numpy as np
+import pytest
+
+from sar_navigation.follower import (FollowerConfig, back_off_direction, carrot_point,
+                                     find_gap, follow, footprint_clearance,
+                                     trajectory_clearance)
+
+CFG = FollowerConfig()
+
+
+def wall(x0, y0, x1, y1, step=0.01):
+    n = max(2, int(math.hypot(x1 - x0, y1 - y0) / step))
+    return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], 1)
+
+
+def seen_from(pts, pose):
+    """World-frame points as the LiDAR of a robot at `pose` sees them (robot frame)."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    d = np.asarray(pts) - np.asarray(pose[:2])
+    return np.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]], 1)
+
+
+def straight_path(x0=0.0, x1=3.0, y=0.0):
+    xs = np.arange(x0, x1 + 1e-9, 0.05)
+    return np.stack([xs, np.full_like(xs, y)], 1)
+
+
+def test_carrot_is_lookahead_along_the_path():
+    p, heading, left = carrot_point(straight_path(), 0, 0.4)
+    assert p == pytest.approx((0.4, 0.0), abs=1e-6)
+    assert heading == pytest.approx(0.0)
+    assert left == pytest.approx(3.0)
+
+
+def test_carrot_stops_at_the_goal():
+    p, _, left = carrot_point(straight_path(0, 0.2), 0, 0.4)
+    assert p == pytest.approx((0.2, 0.0))
+    assert left == pytest.approx(0.2)
+
+
+def test_open_space_drives_straight_at_full_speed():
+    cmd, _ = follow(straight_path(), (0.0, 0.0, 0.0), np.empty((0, 2)))
+    assert not cmd.blocked
+    assert cmd.vx == pytest.approx(CFG.max_speed) and cmd.vy == pytest.approx(0.0)
+    assert cmd.wz == pytest.approx(0.0)
+
+
+def test_path_to_the_side_slides_without_turning_first():
+    # Path straight to the robot's left, robot facing +x: it moves left at once (sideways)
+    # and turns toward the path's direction at the same time, instead of turning first.
+    path = np.stack([np.zeros(40), np.arange(0, 2, 0.05)], 1)
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), np.empty((0, 2)))
+    assert cmd.vy > 0.2 and abs(cmd.vx) < 0.02
+    assert cmd.wz > 0
+
+
+def test_aligned_in_slot_moves_along_it_and_does_not_turn():
+    # Slot 0.33 m wide along x, robot aligned with it; the path then bends to +y beyond the
+    # slot. Inside the slot any turn hits a wall: the follower keeps going straight.
+    slot = np.concatenate([wall(-1, 0.165, 1, 0.165), wall(-1, -0.165, 1, -0.165)])
+    path = np.concatenate([straight_path(0, 0.3), np.stack([np.full(30, 0.3),
+                                                            np.arange(0.05, 1.55, 0.05)], 1)])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), slot)
+    assert not cmd.blocked
+    assert abs(cmd.wz) < 1e-9                                   # no turning in the slot
+    # Keeps the margin to both walls all along the projected motion.
+    assert footprint_clearance(slot, CFG) > CFG.margin
+    assert trajectory_clearance(slot[np.hypot(*slot.T) < 1], cmd.vx, cmd.vy, cmd.wz, CFG) \
+        >= CFG.margin
+
+
+def test_squeezed_closer_than_the_margin_only_moves_that_do_not_get_closer():
+    # Slot 0.25 m wide: 1.5 cm each side, less than the 3 cm margin. Straight along the slot
+    # keeps the clearance; anything turning or sliding toward a wall would reduce it.
+    slot = np.concatenate([wall(-1, 0.125, 1, 0.125), wall(-1, -0.125, 1, -0.125)])
+    cmd, _ = follow(straight_path(), (0.0, 0.0, 0.0), slot)
+    assert not cmd.blocked and cmd.vx > 0 and abs(cmd.vy) < 1e-9 and cmd.wz == 0.0
+
+
+def test_wall_ahead_blocks():
+    pts = np.concatenate([wall(0.20, -1, 0.20, 1),                     # 4 cm ahead
+                          wall(-1, 0.14, 0.2, 0.14), wall(-1, -0.14, 0.2, -0.14)])
+    cmd, _ = follow(straight_path(), (0.0, 0.0, 0.0), pts)
+    assert cmd.blocked
+
+
+def test_obstacle_ahead_is_passed_sideways():
+    # A box 0.25 m wide right on the path 0.45 m ahead, open space beside it: the wish
+    # (straight on) fails within the horizon only at full speed; the follower slows or
+    # slides, never drives into it.
+    box = np.concatenate([wall(0.45, -0.125, 0.45, 0.125), wall(0.45, 0.125, 0.7, 0.125),
+                          wall(0.45, -0.125, 0.7, -0.125)])
+    cmd, _ = follow(straight_path(), (0.0, 0.0, 0.0), box)
+    assert not cmd.blocked
+    assert trajectory_clearance(box, cmd.vx, cmd.vy, cmd.wz, CFG) >= CFG.margin
+
+
+def test_slows_down_near_the_goal():
+    cmd, _ = follow(straight_path(0, 0.1), (0.0, 0.0, 0.0), np.empty((0, 2)))
+    assert CFG.min_speed <= math.hypot(cmd.vx, cmd.vy) < CFG.max_speed
+
+
+def test_back_off_goes_away_from_the_wall():
+    pts = wall(0.18, -1, 0.18, 1)                                   # wall just ahead
+    a = back_off_direction(pts)
+    assert a is not None and math.cos(a) < -0.5                     # backwards
+
+
+def test_progress_index_only_moves_forward():
+    # A U-shaped path: the robot on the first leg must not snap to the second leg nearby.
+    leg1 = straight_path(0, 1.0, 0.0)
+    leg2 = straight_path(0, 1.0, 0.3)[::-1]
+    path = np.concatenate([leg1, np.array([[1.0, 0.15]]), leg2])
+    _, idx = follow(path, (0.2, 0.0, 0.0), np.empty((0, 2)), start_index=0)
+    assert idx < len(leg1)
+
+
+def gap(width, x0=0.25, x1=0.9):
+    """Two walls along x from x0 to x1, `width` apart, centred on y = 0."""
+    return np.concatenate([wall(x0, width / 2, x1, width / 2),
+                           wall(x0, -width / 2, x1, -width / 2)])
+
+
+def test_drives_into_a_box_to_wall_gap_when_lined_up():
+    # The 0.275 m gap between a box and a wall leaves 2.75 cm a side: just over the 2 cm.
+    cmd, _ = follow(straight_path(), (0.0, 0.0, 0.0), gap(0.275))
+    assert not cmd.blocked and cmd.vx > 0 and abs(cmd.wz) < 1e-9
+
+
+def test_lines_up_before_entering_a_gap_at_an_angle():
+    # Robot 15 degrees off the gap's direction, its front 6 cm short of the gap: driving in
+    # at that angle would put its corners into the walls; turning to line up is safe.
+    pose = (0.0, 0.0, math.radians(15))
+    cmd, _ = follow(straight_path(), pose, seen_from(gap(0.30, x0=0.22), pose))
+    assert not cmd.blocked
+    assert cmd.reason in ("line up",) or abs(cmd.wz) > 0      # it turns toward the path
+    assert cmd.wz < 0                                           # clockwise, back to 0 deg
+
+
+def test_turns_to_face_the_gap_before_reaching_it():
+    # Path goes 0.3 m ahead then turns left into a gap; the heading already turns toward the
+    # gap's direction (face_lookahead 0.8 m) while the robot is still in the open.
+    path = np.concatenate([straight_path(0, 0.3), np.stack([np.full(20, 0.3),
+                                                            np.arange(0.05, 1.05, 0.05)], 1)])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), np.empty((0, 2)))
+    assert cmd.wz > 0.5
+
+
+def test_lines_up_first_when_heading_into_a_tight_spot_at_an_angle():
+    # 40 degrees off, a 0.30 m gap 0.1 m ahead: line up on the spot before going on.
+    pose = (0.0, 0.0, math.radians(40))
+    cmd, _ = follow(straight_path(), pose, seen_from(gap(0.30, x0=0.26), pose))
+    assert cmd.reason in ("line up", "gap: line up at the entry") and cmd.wz < 0
+    assert cmd.vx == 0.0 and cmd.vy == 0.0
+
+
+
+def box_and_tip(gap_w=0.30, at=0.6):
+    """A box corner and a wall tip facing each other across the path at x = `at`, gap_w
+    apart, like the box-to-wall-tip gaps in the victim worlds."""
+    half = gap_w / 2
+    box = np.concatenate([wall(at - 0.125, half, at + 0.125, half),
+                          wall(at - 0.125, half, at - 0.125, half + 0.25)])
+    tip = np.concatenate([wall(at - 0.01, -half, at - 0.01, -half - 0.8),
+                          wall(at + 0.01, -half, at + 0.01, -half - 0.8)])
+    return np.concatenate([box, tip])
+
+
+@pytest.mark.parametrize("width", [0.275, 0.33])
+def test_gap_is_measured_from_the_scan(width):
+    pts = gap(width, x0=0.5, x1=0.9)
+    g = find_gap(straight_path(), 0, (0.0, 0.0, 0.0), pts, CFG)
+    assert g is not None
+    assert g.width == pytest.approx(width, abs=0.015)
+    assert g.center[1] == pytest.approx(0.0, abs=0.01)
+    assert g.axis == pytest.approx(0.0, abs=0.05)
+
+
+def test_wide_corridor_is_not_a_gap():
+    assert find_gap(straight_path(), 0, (0.0, 0.0, 0.0), gap(0.8, x0=0.3), CFG) is None
+
+
+def test_gap_off_the_path_centre_is_found_where_it_really_is():
+    # The planned path runs 4 cm left of the gap's real centre (SLAM walls are thicker on
+    # one side): the gap's centre comes from the scan, not from the path.
+    pts = gap(0.30, x0=0.5, x1=0.9) + np.array([0.0, -0.04])
+    g = find_gap(straight_path(), 0, (0.0, 0.0, 0.0), pts, CFG)
+    assert g.center[1] == pytest.approx(-0.04, abs=0.01)
+
+
+def test_box_corner_and_wall_tip_gap():
+    g = find_gap(straight_path(), 0, (0.0, 0.0, 0.0), box_and_tip(0.30), CFG)
+    assert g is not None and g.width == pytest.approx(0.30, abs=0.02)
+
+
+def test_approaching_a_gap_at_an_angle_heads_for_the_entry_and_turns():
+    # 0.30 m gap 0.8 m ahead, robot 40 degrees off: it heads for the entry point before the
+    # gap and turns toward the gap's axis on the way, rather than entering diagonally.
+    pose = (0.0, 0.0, math.radians(40))
+    cmd, _ = follow(straight_path(), pose, seen_from(gap(0.30, x0=0.7, x1=1.1), pose))
+    assert cmd.gap is not None and cmd.reason == "gap: approach"
+    assert cmd.wz < 0
+
+
+def test_passing_a_gap_keeps_to_its_centre_line():
+    # Lined up, inside a 0.30 m gap but 3 cm left of its centre: forward along the axis and
+    # sideways to the right, back toward the centre line, no turning.
+    pose = (0.0, 0.03, 0.0)
+    cmd, _ = follow(straight_path(y=0.0), pose, seen_from(gap(0.30, x0=-0.3, x1=0.5), pose))
+    assert cmd.reason.startswith("gap: pass")
+    assert cmd.vx > 0 and cmd.vy < 0 and abs(cmd.wz) < 0.05
+
+
+def test_slows_down_near_a_wall():
+    # 4 cm from a wall on the left: turning and speed are capped (scan latency).
+    pts = wall(-1, 0.15, 1, 0.15)
+    path = np.stack([np.arange(0, 2, 0.05), np.zeros(40)], 1)
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
+    assert math.hypot(cmd.vx, cmd.vy) <= CFG.near_max_speed + 1e-9
+    assert abs(cmd.wz) <= CFG.near_max_turn + 1e-9

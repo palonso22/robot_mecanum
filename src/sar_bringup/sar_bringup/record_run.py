@@ -26,6 +26,7 @@ import sys
 TOPICS = [
     "/scan", "/odom", "/imu/data", "/joint_states",
     "/tf", "/tf_static", "/clock", "/ground_truth/odom",
+    "/plan",                       # the planner's path (Stage 6: to debug navigation)
 ]
 CAMERA_TOPICS = [
     "/cam_1/color/image_raw", "/cam_1/color/camera_info",

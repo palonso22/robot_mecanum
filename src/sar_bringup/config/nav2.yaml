@@ -128,6 +128,14 @@ global_costmap:
       robot_base_frame: base_footprint
       transform_tolerance: 0.5
       footprint: "[[0.16, 0.11], [0.16, -0.11], [-0.16, -0.11], [-0.16, 0.11]]"
+      # Same 2 cm as our follower's margin (sar_navigation, controller:=ours): the planner
+      # then plans only through gaps the follower can drive (>= 0.26 m). 5 cm was tried
+      # (Stage 6) to avoid manoeuvres the follower can't do (an L-shaped squeeze round a wall
+      # tip under a box), but the SLAM map's walls are drawn thicker than the real 2 cm
+      # panels, and it closed maze_3's 0.375 m gaps beside a box: half the maze unexplored.
+      # Now the navigator gives up on such squeezes within seconds and the explorer
+      # blacklists that goal instead.
+      footprint_padding: 0.02
       resolution: 0.05
       track_unknown_space: true
       # How the static layer reads /map. These belong to the costmap, not to static_layer:

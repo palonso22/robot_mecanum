@@ -3,8 +3,8 @@
     ros2 launch sar_bringup stage0.launch.py [world:=maze_1_6x5.world]
         [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
-        [slam:=true rviz_config:=stage2.rviz] [nav:=true] [explore:=true]
-        [rgbd_camera:=false]
+        [slam:=true rviz_config:=stage2.rviz] [nav:=true] [controller:=ours] [explore:=true]
+        [rgbd_camera:=false] [camera_rate:=10]
 
 - Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
 - RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
@@ -13,8 +13,10 @@
 - slam:=true: also starts our SLAM node (mecanum_slam/slam.launch.py).
 - rgbd_camera:=false: the simulator skips the RGB-D camera (LiDAR only). The camera is the
   most expensive sensor; without it the simulation runs much faster. Not with camera:=true.
+- camera_rate:=10: render the camera at 10 Hz instead of 30 (Stage 6), much cheaper.
 - nav:=true: also starts Nav2 on our SLAM's map (nav.launch.py); needs slam:=true. Use
   rviz_config:=stage5.rviz to see the costmaps and send goals. Not together with teleop.
+- controller:=ours: with nav, our navigator (sar_navigation) instead of Nav2's controller.
 - explore:=true: also starts the explorer (sar_exploration explorer_node), which drives to
   frontiers until the map is complete and then returns to the start; needs nav:=true.
 - path_publisher: builds those two paths from TF.
@@ -42,7 +44,7 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore")}
+        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
     rviz_config = arg["rviz_config"]
@@ -57,6 +59,7 @@ def _launch(context):
                 "motion_profile": arg["motion_profile"],
                 "motion_bias": arg["motion_bias"],
                 "rgbd_camera": arg["rgbd_camera"],
+                "camera_rate": arg["camera_rate"],
                 "gui": arg["gui"],
                 "headless": "false" if _is_true(arg["gui"]) else "true",
                 "rviz": "false",
@@ -90,7 +93,8 @@ def _launch(context):
 
     if _is_true(arg["nav"]):
         actions.append(IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(sar, "launch", "nav.launch.py"))))
+            PythonLaunchDescriptionSource(os.path.join(sar, "launch", "nav.launch.py")),
+            launch_arguments={"controller": arg["controller"]}.items()))
 
     if _is_true(arg["explore"]):
         actions.append(Node(
@@ -152,6 +156,10 @@ def generate_launch_description():
                               description="Simulate the RGB-D camera (false: LiDAR only)"),
         DeclareLaunchArgument("nav", default_value="false",
                               description="Also start Nav2 on our SLAM's map (needs slam)"),
+        DeclareLaunchArgument("controller", default_value="nav2",
+                              description="With nav: nav2 (RPP) or ours (sar_navigation)"),
+        DeclareLaunchArgument("camera_rate", default_value="30",
+                              description="RGB-D camera frames per second"),
         DeclareLaunchArgument("explore", default_value="false",
                               description="Also start the frontier explorer (needs nav)"),
         OpaqueFunction(function=_launch),

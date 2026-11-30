@@ -17,8 +17,8 @@ j = x, values -1 unknown or 0-100 % occupied) and:
    holes in the laser data rather than real openings;
 4. computes the **driving distance** from the robot to every free cell (Dijkstra on an
    8-connected grid of free cells whose centre is at least `robot_radius` from the nearest
-   wall cell's edge, so a frontier behind
-   a wall is as far as the way round it, and one the robot can't fit through is unreachable);
+   wall cell's edge, so a frontier behind a wall is as far as the way round it, and one
+   behind a gap the robot can't fit through is unreachable);
 5. picks a **goal** per cluster: the reachable cluster cell nearest the cluster's centroid;
 6. **scores** each cluster: `gain_weight · size − distance_weight · distance` (size and
    distance in metres): big openings close by first.
@@ -44,7 +44,13 @@ class FrontierConfig:
     # treats everything below occupied_threshold as free anyway.
     free_threshold: int = 50
     occupied_threshold: int = 65      # % from which a cell is a wall (grid occupied_p)
-    robot_radius: float = 0.20        # m; circumscribed radius of the 0.32 x 0.22 footprint
+    # m; clearance the robot's centre needs from walls: a little more than Nav2's planner
+    # requires (half the 0.22 m width + its 2 cm footprint padding = 0.13), so the explorer
+    # never picks a frontier the planner can't reach. (0.20, the circumscribed radius, i.e.
+    # room to turn anywhere, marked everything behind the boxes' 0.33-0.40 m gaps
+    # unreachable: 77 % coverage; 0.17 still closed maze_3's 0.375 m gaps beside a box,
+    # because the SLAM map's walls are thicker than the real ones: 73 %.)
+    robot_radius: float = 0.15
     min_size_m: float = 0.25          # m; clusters smaller than this (cells · resolution) dropped
     min_unknown_area_m2: float = 0.1  # enclosed unknown regions smaller than this are holes
     gain_weight: float = 1.0          # per m of frontier

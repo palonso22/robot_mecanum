@@ -1,0 +1,402 @@
+"""Path follower for a mecanum robot, checked against the raw LiDAR points. No ROS.
+
+Why our own: Nav2's Regulated Pure Pursuit only drives forward and turns, so with its heading
+off it turns on the spot first; in the 0.33-0.55 m gaps beside the boxes there is no room for
+that (a turning 0.32 x 0.22 m rectangle sweeps a 0.39 m circle) and it got stuck. DWB could
+move sideways but stalled on its Oscillation critic and checks a 2.5 cm costmap. This
+follower moves the way a mecanum robot can, and checks every command against the LiDAR
+points themselves.
+
+Every cycle, `follow()`:
+
+1. **carrot**: walks `lookahead` metres along the path from the path point nearest the robot
+   (the goal itself near the end);
+2. **wish**: translate straight toward the carrot (forward *and* sideways speed, so no turn
+   is needed to change direction), at `max_speed`, slower within `approach_dist` of the
+   goal; turn toward the path's direction at the carrot (so the camera looks where the robot
+   goes), proportional to the heading error;
+3. **candidates**, most to least like the wish: the wish; the same translation turning half
+   as much, and not turning; then the same at 60 % and 30 % speed; then **hugging the path**:
+   toward carrots only `close_lookaheads` ahead, and along the path's direction at the
+   nearest point (a carrot 0.4 m ahead cuts corners: round a wall's tip the straight line to
+   it crosses the tip, while the planned path bends round it); then **lining up**: turning
+   on the spot toward the path's direction (so the robot enters a narrow gap straight, not
+   corners first); then sliding 45 degrees either side of the wish; finally, if the heading
+   is far off, turning on the spot as fast as allowed;
+4. **check**: each candidate is held for `horizon` seconds; at every `dt` along it, the
+   footprint (plus `margin`) must not contain a LiDAR point. If the robot is already closer
+   than `margin` to something (it squeezed through a gap), a candidate is still fine as long
+   as it never gets closer than it is now;
+5. the **first candidate that passes** is the command; none = blocked.
+
+**Gap mode** (narrow passages, measured from the LiDAR): `find_gap()` walks the path from
+just behind the robot to `gap_lookahead` ahead and, at each point, takes the nearest LiDAR
+point on each side within a thin band across the path. The narrowest such pair is the gap:
+its width is their distance, its centre their midpoint, its axis the direction through
+it (perpendicular to the line joining them). Below `gap_width`, instead of the carrot:
+
+- *approach*: go to an entry point `gap_entry` before the centre, on the axis, turning to
+  face along the axis on the way (there is room to turn before the gap, not inside it);
+- *pass*: once lined up (within `gap_align`), drive along the axis at `gap_speed` and use
+  sideways speed to stay on the centre line, heading held on the axis;
+- the gap is left behind once the robot's centre is `gap_exit` past it.
+
+The footprint check stays the last guard: a gap command that fails it falls back to the
+normal candidates.
+
+Positions: path and pose in the map frame; LiDAR points in the robot's frame
+(base_footprint: x forward, y left).
+"""
+from dataclasses import dataclass
+import math
+
+import numpy as np
+
+
+@dataclass
+class FollowerConfig:
+    length: float = 0.32              # m, footprint (x)
+    width: float = 0.22               # m, footprint (y)
+    # m kept between the footprint and any LiDAR point. 2 cm: the boxes leave gaps of 0.275 m
+    # to the walls (2.75 cm a side for the 0.22 m robot); the global costmap's footprint is
+    # padded by the same 2 cm (nav2.yaml) so the planner only uses gaps this follower drives.
+    margin: float = 0.02
+    lookahead: float = 0.4            # m along the path
+    close_lookaheads: tuple = (0.2, 0.1)   # m; nearer carrots tried when the wish is blocked
+    max_speed: float = 0.25           # m/s, translation (any direction)
+    min_speed: float = 0.05           # m/s, slowest useful translation
+    approach_dist: float = 0.4        # m from the goal where the speed starts to drop
+    max_turn: float = 1.0             # rad/s
+    turn_gain: float = 1.5            # rad/s per rad of heading error
+    face_path_until: float = 0.3      # m from the goal; nearer, heading is left alone
+    # The heading aims at the path's direction this far ahead (further than the carrot): the
+    # robot is then already turned the right way when it reaches a narrow gap, instead of
+    # arriving diagonally with no room left to turn (0.30 m gaps need it within ~10 deg).
+    face_lookahead: float = 0.8
+    # Heading off by more than this while the wish would come within `tight` of something:
+    # line up on the spot first, while there is still room to turn.
+    align_first_error: float = 0.35   # rad (20 deg)
+    tight: float = 0.10               # m
+    # Within `near` of anything, cap turning and speed: the scan is up to ~0.1 s old when
+    # used, and at 1 rad/s a corner (0.19 m from the centre) moves 1.9 cm in that time,
+    # nearly the whole margin (maze_3: a turn near a wall end came within 1 mm).
+    near: float = 0.06                # m
+    near_max_turn: float = 0.4        # rad/s
+    near_max_speed: float = 0.15      # m/s
+    spin_heading_error: float = 1.2   # rad; above this, turning on the spot is a candidate
+    horizon: float = 0.6              # s each candidate is projected ahead
+    dt: float = 0.1                   # s between checked poses
+    check_radius: float = 1.0         # m; LiDAR points farther than this are ignored
+    # Gap mode
+    gap_width: float = 0.45           # m; narrower = gap mode (11 cm a side for the robot)
+    gap_lookahead: float = 1.0        # m of path searched ahead
+    gap_behind: float = 0.25          # m of path searched behind (while inside the gap)
+    gap_band: float = 0.04            # m; half-thickness of the band across the path
+    gap_side_max: float = 0.4         # m; side points farther than this don't make a gap
+    gap_entry: float = 0.35           # m before the gap's centre where the robot lines up
+    gap_exit: float = 0.25            # m past the gap's centre where gap mode ends
+    gap_align: float = 0.15           # rad (~9 deg) lined up enough to pass
+    gap_speed: float = 0.15           # m/s through the gap
+    gap_center_gain: float = 2.0      # 1/s, sideways speed per m off the centre line
+
+
+@dataclass
+class Gap:
+    """A narrow passage, in the robot frame."""
+    width: float                      # m between the two side points
+    center: tuple                     # (x, y)
+    axis: float                       # rad, direction through the gap (along the path)
+    left: tuple                       # (x, y) nearest point on the left
+    right: tuple                      # (x, y) nearest point on the right
+
+    def frame(self):
+        """(distance of the robot past the centre along the axis, robot's offset left of
+        the centre line), both m."""
+        ax, ay = math.cos(self.axis), math.sin(self.axis)
+        cx, cy = self.center
+        return -(cx * ax + cy * ay), -(-cx * ay + cy * ax)
+
+
+@dataclass
+class Command:
+    vx: float = 0.0
+    vy: float = 0.0
+    wz: float = 0.0
+    blocked: bool = False
+    carrot: tuple = None              # (x, y) map
+    reason: str = ""
+    clearance: float = math.inf       # m, footprint to nearest point now
+    gap: Gap = None                   # the gap being passed, if in gap mode
+
+    @property
+    def stop(self):
+        return self.vx == 0.0 and self.vy == 0.0 and self.wz == 0.0
+
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def nearest_index(path, xy, start=0):
+    """Index of the path point nearest `xy`, searching from `start` on (progress only goes
+    forward, so a path that comes back near itself doesn't make the robot jump back)."""
+    d = np.hypot(path[start:, 0] - xy[0], path[start:, 1] - xy[1])
+    return start + int(np.argmin(d))
+
+
+def carrot_point(path, index, lookahead):
+    """(point, path heading there, distance left to the goal along the path)."""
+    seg = np.hypot(*np.diff(path[index:], axis=0).T) if len(path) - index > 1 else np.zeros(0)
+    left = float(seg.sum())
+    acc, k = 0.0, index
+    while k < len(path) - 1 and acc + seg[k - index] < lookahead:
+        acc += seg[k - index]
+        k += 1
+    if k >= len(path) - 1:
+        p = path[-1]
+        a, b = (path[-2], path[-1]) if len(path) > 1 else (path[-1], path[-1])
+    else:
+        t = (lookahead - acc) / max(seg[k - index], 1e-9)
+        p = path[k] + t * (path[k + 1] - path[k])
+        a, b = path[k], path[k + 1]
+    heading = math.atan2(b[1] - a[1], b[0] - a[0]) if np.any(a != b) else None
+    return (float(p[0]), float(p[1])), heading, left
+
+
+def footprint_clearance(points, cfg, pose=(0.0, 0.0, 0.0)):
+    """Smallest distance (m) from the footprint at `pose` (in the robot's current frame) to
+    the points; 0 when a point is inside."""
+    if len(points) == 0:
+        return math.inf
+    x, y, th = pose
+    c, s = math.cos(th), math.sin(th)
+    px, py = points[:, 0] - x, points[:, 1] - y
+    lx, ly = c * px + s * py, -s * px + c * py              # into the footprint's frame
+    dx = np.maximum(np.abs(lx) - cfg.length / 2, 0.0)
+    dy = np.maximum(np.abs(ly) - cfg.width / 2, 0.0)
+    return float(np.hypot(dx, dy).min())
+
+
+def trajectory_clearance(points, vx, vy, wz, cfg):
+    """Smallest footprint clearance over the poses reached holding (vx, vy, wz)."""
+    x = y = th = 0.0
+    worst = math.inf
+    for _ in range(int(round(cfg.horizon / cfg.dt))):
+        # Exact constant-twist motion (velocities are in the moving robot frame).
+        if abs(wz) > 1e-6:
+            th2 = th + wz * cfg.dt
+            x += (vx * (math.sin(th2) - math.sin(th)) + vy * (math.cos(th2) - math.cos(th))) / wz
+            y += (-vx * (math.cos(th2) - math.cos(th)) + vy * (math.sin(th2) - math.sin(th))) / wz
+            th = th2
+        else:
+            c, s = math.cos(th), math.sin(th)
+            x += (c * vx - s * vy) * cfg.dt
+            y += (s * vx + c * vy) * cfg.dt
+        worst = min(worst, footprint_clearance(points, cfg, (x, y, th)))
+    return worst
+
+
+def candidates(dir_robot, speed, wz, heading_error, cfg, close_dirs=()):
+    """(vx, vy, wz, label) from most to least like the wish. close_dirs: (direction, label)
+    of path-hugging alternatives, in the robot frame."""
+    out = []
+    for scale in (1.0, 0.6, 0.3):
+        v = max(speed * scale, cfg.min_speed)
+        for wfac in (1.0, 0.5, 0.0):
+            out.append((v * dir_robot[0], v * dir_robot[1], wz * wfac,
+                        f"toward carrot {int(100 * scale)} % turn {int(100 * wfac)} %"))
+    for d, label in close_dirs:
+        for scale in (0.6, 0.3):
+            v = max(speed * scale, cfg.min_speed)
+            out.append((v * d[0], v * d[1], 0.0, f"{label} {int(100 * scale)} %"))
+    if abs(heading_error) > 0.05:                          # line up with the path
+        w = math.copysign(max(abs(cfg.turn_gain * heading_error), 0.3), heading_error)
+        out.append((0.0, 0.0, max(-cfg.max_turn, min(cfg.max_turn, w)), "line up"))
+    for side in (1, -1):                                   # slide past an obstacle
+        a = math.atan2(dir_robot[1], dir_robot[0]) + side * math.pi / 4
+        v = max(0.6 * speed, cfg.min_speed)
+        out.append((v * math.cos(a), v * math.sin(a), 0.0,
+                    f"slide {'left' if side > 0 else 'right'}"))
+    if abs(heading_error) > cfg.spin_heading_error and wz != 0.0:
+        out.append((0.0, 0.0, wz, "turn on the spot"))
+    return out
+
+
+def find_gap(path, index, pose, points, cfg):
+    """The narrowest passage along the path near the robot (Gap, robot frame), or None if
+    nothing is narrower than gap_width."""
+    if len(points) == 0 or len(path) < 2:
+        return None
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    rel = path - np.asarray(pose[:2])
+    local = np.stack([c * rel[:, 0] + s * rel[:, 1], -s * rel[:, 0] + c * rel[:, 1]], 1)
+    seg = np.hypot(*np.diff(local, axis=0).T)
+    along = np.concatenate([[0.0], np.cumsum(seg)]) - np.concatenate([[0.0], np.cumsum(seg)])[index]
+    ks = np.nonzero((along >= -cfg.gap_behind) & (along <= cfg.gap_lookahead))[0]
+    if len(ks) == 0:
+        return None
+    # All path samples at once: tangent and left normal at each, every point's position
+    # along / across the path there (K samples x M points).
+    t = local[np.minimum(ks + 1, len(local) - 1)] - local[np.maximum(ks - 1, 0)]
+    norm = np.hypot(t[:, 0], t[:, 1])
+    ok = norm > 1e-9
+    ks, t = ks[ok], t[ok] / norm[ok, None]
+    nrm = np.stack([-t[:, 1], t[:, 0]], 1)
+    d = points[None, :, :] - local[ks][:, None, :]
+    lon = np.einsum("kmi,ki->km", d, t)
+    lat = np.einsum("kmi,ki->km", d, nrm)
+    band = (np.abs(lon) <= cfg.gap_band) & (np.abs(lat) <= cfg.gap_side_max)
+    lat_l = np.where(band & (lat > 0), lat, np.inf)
+    lat_r = np.where(band & (lat < 0), -lat, np.inf)
+    il, ir = np.argmin(lat_l, axis=1), np.argmin(lat_r, axis=1)
+    rows = np.arange(len(ks))
+    both = np.isfinite(lat_l[rows, il]) & np.isfinite(lat_r[rows, ir])
+    if not both.any():
+        return None
+    widths = np.where(both, np.hypot(*(points[il] - points[ir]).T), np.inf)
+    # Narrower than the robot is not a passage: at a sharp bend of the path both "sides"
+    # can be points of the same wall (seen across the diagonal tangent).
+    widths[widths < cfg.width] = np.inf
+    j = int(np.argmin(widths))
+    if widths[j] >= cfg.gap_width:
+        return None
+    width, pl, pr, t = float(widths[j]), points[il[j]], points[ir[j]], t[j]
+    across = pl - pr                                       # right -> left
+    axis = math.atan2(-across[0], across[1])               # perpendicular, ...
+    if math.cos(axis - math.atan2(t[1], t[0])) < 0:        # ... pointing along the path
+        axis = wrap(axis + math.pi)
+    center = (pl + pr) / 2
+    return Gap(width=width, center=(float(center[0]), float(center[1])), axis=axis,
+               left=(float(pl[0]), float(pl[1])), right=(float(pr[0]), float(pr[1])))
+
+
+def gap_command(gap, cfg):
+    """(vx, vy, wz, label) to approach / pass the gap, or None once it is behind."""
+    past, offset = gap.frame()
+    if past > cfg.gap_exit:
+        return None
+    ax, ay = math.cos(gap.axis), math.sin(gap.axis)
+    wz = max(-cfg.max_turn, min(cfg.max_turn, cfg.turn_gain * gap.axis))
+    lined_up = abs(gap.axis) <= cfg.gap_align
+    if past < -cfg.gap_entry + 0.05 or not lined_up:
+        # Approach: toward the entry point on the axis, turning on the way.
+        ex, ey = gap.center[0] - ax * cfg.gap_entry, gap.center[1] - ay * cfg.gap_entry
+        dist = math.hypot(ex, ey)
+        if dist < 0.03 or past > -cfg.gap_entry:           # at (or past) the entry point
+            if lined_up:
+                return None
+            return 0.0, 0.0, wz, "gap: line up at the entry"
+        v = min(cfg.max_speed, max(cfg.min_speed, dist))
+        return v * ex / dist, v * ey / dist, wz, "gap: approach"
+    # Pass: along the axis, sideways back onto the centre line.
+    side = -cfg.gap_center_gain * offset
+    vx = cfg.gap_speed * ax - side * ay
+    vy = cfg.gap_speed * ay + side * ax
+    return vx, vy, wz, f"gap: pass ({100 * gap.width:.0f} cm)"
+
+
+def _cap(vx, vy, vmax):
+    v = math.hypot(vx, vy)
+    return (vx, vy) if v <= vmax else (vx * vmax / v, vy * vmax / v)
+
+
+def is_safe(points, vx, vy, wz, cfg):
+    """Whether holding (vx, vy, wz) keeps the margin (or, if already inside it, never gets
+    closer): the same test `follow()` applies to its candidates."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    if len(pts):
+        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= cfg.check_radius]
+    now = footprint_clearance(pts, cfg)
+    need = cfg.margin if now >= cfg.margin else max(now - 0.002, 0.005)
+    return trajectory_clearance(pts, vx, vy, wz, cfg) >= need
+
+
+def follow(path, pose, points, cfg=None, start_index=0):
+    """One control step. Returns (Command, nearest path index to start from next time)."""
+    cfg = cfg or FollowerConfig()
+    path = np.asarray(path, dtype=float)
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    if len(pts):
+        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= cfg.check_radius]
+    index = nearest_index(path, pose[:2], start_index)
+    carrot, _, left = carrot_point(path, index, cfg.lookahead)
+    _, path_heading, _ = carrot_point(path, index, cfg.face_lookahead)
+    now = footprint_clearance(pts, cfg)
+
+    # Wish, in the robot frame.
+    dx, dy = carrot[0] - pose[0], carrot[1] - pose[1]
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    rx, ry = c * dx + s * dy, -s * dx + c * dy
+    norm = math.hypot(rx, ry)
+    if norm < 1e-6:
+        return Command(carrot=carrot, reason="at the carrot", clearance=now), index
+    direction = (rx / norm, ry / norm)
+    to_goal = math.hypot(path[-1, 0] - pose[0], path[-1, 1] - pose[1])
+    speed = cfg.max_speed * min(1.0, max(left, to_goal) / cfg.approach_dist)
+    if path_heading is None or to_goal < cfg.face_path_until:
+        heading_error, wz = 0.0, 0.0
+    else:
+        heading_error = wrap(path_heading - pose[2])
+        wz = max(-cfg.max_turn, min(cfg.max_turn, cfg.turn_gain * heading_error))
+
+    # Path-hugging directions: nearer carrots, and the path's own direction where we are.
+    def to_robot(vx_map, vy_map):
+        rx_, ry_ = c * vx_map + s * vy_map, -s * vx_map + c * vy_map
+        n_ = math.hypot(rx_, ry_)
+        return (rx_ / n_, ry_ / n_) if n_ > 1e-6 else None
+    close_dirs = []
+    for la in cfg.close_lookaheads:
+        p, _, _ = carrot_point(path, index, la)
+        d = to_robot(p[0] - pose[0], p[1] - pose[1])
+        if d:
+            close_dirs.append((d, f"carrot {la:.1f} m"))
+    if index < len(path) - 1:
+        d = to_robot(*(path[index + 1] - path[index]))
+        if d:
+            close_dirs.append((d, "along the path"))
+
+    # Already inside the margin (squeezed through a gap): accept moves that don't get closer.
+    need = cfg.margin if now >= cfg.margin else max(now - 0.002, 0.005)
+    if now < cfg.near:
+        speed = min(speed, cfg.near_max_speed)
+        wz = max(-cfg.near_max_turn, min(cfg.near_max_turn, wz))
+    options = candidates(direction, speed, wz, heading_error, cfg, close_dirs)
+    if abs(heading_error) > cfg.align_first_error:
+        wish = options[0]
+        if trajectory_clearance(pts, wish[0], wish[1], wish[2], cfg) < cfg.tight:
+            options = [o for o in options if o[3] == "line up"] + options
+    gap = find_gap(path, index, pose, pts, cfg)
+    if gap is not None:
+        g = gap_command(gap, cfg)
+        if g is not None:
+            options = [g] + options
+    if now < cfg.near:
+        options = [(_cap(vx, vy, cfg.near_max_speed) + (max(-cfg.near_max_turn,
+                    min(cfg.near_max_turn, w)), label)) for vx, vy, w, label in options]
+    for vx, vy, w, label in options:
+        if trajectory_clearance(pts, vx, vy, w, cfg) >= need:
+            return Command(vx, vy, w, carrot=carrot, reason=label, clearance=now,
+                           gap=gap), index
+    tried = ", ".join(
+        f"{label}: {100 * trajectory_clearance(pts, vx, vy, w, cfg):.1f}"
+        for vx, vy, w, label in candidates(direction, speed, wz, heading_error, cfg,
+                                           close_dirs)[::3])
+    return Command(blocked=True, carrot=carrot, clearance=now, gap=gap,
+                   reason=f"no safe command (need {100 * need:.1f} cm; cm reached by {tried})"
+                   ), index
+
+
+def back_off_direction(points, cfg=None, distance=0.3, directions=8):
+    """Direction (rad, robot frame) to translate `distance` that ends with the most
+    clearance, or None if every direction is blocked on the way."""
+    cfg = cfg or FollowerConfig()
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    best, best_clear = None, -1.0
+    for k in range(directions):
+        a = 2 * math.pi * k / directions
+        worst = math.inf
+        for t in np.linspace(0.05, distance, 6):
+            worst = min(worst, footprint_clearance(pts, cfg, (t * math.cos(a), t * math.sin(a), 0.0)))
+        if worst > 0.005 and worst > best_clear:
+            best, best_clear = a, worst
+    return best

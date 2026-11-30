@@ -13,7 +13,9 @@ optionally the launch log, for the explorer's own summary lines. Reports:
 - **map quality**: map_quality.score (wall precision / wall recall / free IoU), as in the
   earlier stages;
 - **clearance**: the smallest distance between the robot's footprint (0.32 x 0.22 m, at its
-  ground-truth pose) and a true wall, over the whole run. Below 0 = it hit a wall;
+  ground-truth pose) and a true wall, over the whole run. Below 0 = it hit a wall. With
+  --world, measured against the world's exact panels, posts and boxes; otherwise against
+  the reference map's 5 cm wall cells, which makes it up to a few cm pessimistic;
 - **SLAM ATE** of map -> base_footprint (through the recorded TF) against ground truth;
 - from the log, if given: time to "mapping complete", distance driven, goals sent,
   blacklisted goals.
@@ -73,6 +75,69 @@ def clearance(gt, ref_img, ref_res, ref_origin, every=0.1):
     return keep, out
 
 
+def world_obstacles(world_path, step=0.005):
+    """Exact obstacle geometry of a maze world as points: (wall points, box points).
+
+    Walls: every model://plywood_panel (a 0.98 x 0.02 m panel) and model://wooden_joint
+    (a 0.01 m radius post) included by the world's maze model, as points along their centre
+    line; their half thickness, 0.01 m, is subtracted from distances. Boxes: the outline of
+    every cuadrado_* link (0.25 x 0.25 m). All in the world frame.
+    """
+    import xml.etree.ElementTree as ET
+    models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(world_path))),
+                              "models")
+
+    def pose(el):
+        v = [float(x) for x in (el.findtext("pose") or "0 0 0 0 0 0").split()]
+        return v[0], v[1], v[5]
+
+    def compose(a, b):
+        c, s_ = math.cos(a[2]), math.sin(a[2])
+        return a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], a[2] + b[2]
+
+    world = ET.parse(world_path).getroot()
+    walls, boxes = [], []
+    for inc in world.iter("include"):
+        uri = inc.findtext("uri") or ""
+        name = uri.replace("model://", "")
+        sdf = os.path.join(models_dir, name, "model.sdf")
+        if not name.startswith(("maze", "laberinto")) or not os.path.exists(sdf):
+            continue
+        base = pose(inc)
+        for part in ET.parse(sdf).getroot().iter("include"):
+            kind = (part.findtext("uri") or "").replace("model://", "")
+            px, py, pyaw = compose(base, pose(part))
+            if kind == "plywood_panel":
+                # Collision box centred 0.5 m along the panel's -y, 0.98 long, 0.02 thick.
+                t = np.arange(0.01, 0.99 + 1e-9, step)
+                c, s_ = math.cos(pyaw), math.sin(pyaw)
+                walls.append(np.stack([px + s_ * t, py - c * t], 1))
+            elif kind == "wooden_joint":
+                walls.append(np.array([[px, py]]))
+    for link in world.iter("link"):
+        if link.get("name", "").startswith("cuadrado_"):
+            x, y = (float(v) for v in link.findtext("pose").split()[:2])
+            t = np.arange(-0.125, 0.125 + 1e-9, step)
+            e = np.full_like(t, 0.125)
+            boxes.append(np.concatenate([np.stack([x + t, y + e], 1), np.stack([x + t, y - e], 1),
+                                         np.stack([x + e, y + t], 1), np.stack([x - e, y + t], 1)]))
+    return np.concatenate(walls), (np.concatenate(boxes) if boxes else np.empty((0, 2)))
+
+
+def clearance_exact(gt, world_path, every=0.1):
+    """Like clearance(), against the world's exact walls (0.01 m half thickness) and boxes."""
+    walls, boxes = world_obstacles(world_path)
+    trees = [(cKDTree(walls), 0.01)] + ([(cKDTree(boxes), 0.0)] if len(boxes) else [])
+    keep = np.unique(np.searchsorted(gt.t, np.arange(gt.t[0], gt.t[-1], every)))
+    outline = footprint_outline()
+    out = np.empty(len(keep))
+    for n, k in enumerate(keep):
+        c, s_ = math.cos(gt.yaw[k]), math.sin(gt.yaw[k])
+        pts = outline @ np.array([[c, s_], [-s_, c]]) + (gt.x[k], gt.y[k])
+        out[n] = min(tree.query(pts)[0].min() - r for tree, r in trees)
+    return keep, out
+
+
 def coverage(data, res, origin, ref_img, ref_res, ref_origin, start=(0.0, 0.0)):
     """(fraction, reachable mask, unmapped mask) on the reference grid."""
     free = ref_img == FREE
@@ -116,6 +181,9 @@ def main(argv=None):
     parser.add_argument("--reference", required=True, help="Nav2 map .yaml of the world")
     parser.add_argument("--map", help="live map .npz (default <run>/live_map.npz)")
     parser.add_argument("--log", help="launch log with the explorer's lines")
+    parser.add_argument("--world", help="the .world file: clearance against its exact walls "
+                        "and boxes instead of the 5 cm reference map (walls there look up to "
+                        "a cell thicker than the real 2 cm panels)")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
 
@@ -128,7 +196,10 @@ def main(argv=None):
     gt = read_odometry(args.run, ["/ground_truth/odom"])["/ground_truth/odom"]
     slam = read_tf_trajectory(args.run, "map", "base_footprint")
     ate_first, ate_best = ate(slam, gt, "first"), ate(slam, gt, "best")
-    keep, clear = clearance(gt, ref_img, ref_res, ref_origin)
+    if args.world:
+        keep, clear = clearance_exact(gt, args.world)
+    else:
+        keep, clear = clearance(gt, ref_img, ref_res, ref_origin)
     cov, reachable, unmapped = coverage(data, res, origin, ref_img, ref_res, ref_origin,
                                         (gt.x[0], gt.y[0]))
     quality = score(data >= 65, (data >= 0) & (data < 25), data >= 0, res, origin,
@@ -161,7 +232,7 @@ def main(argv=None):
             ref_origin[1], ref_origin[1] + ref_img.shape[0] * ref_res)
     ax.imshow(np.ma.masked_where(ref_img != WALL, np.ones(ref_img.shape)), cmap="autumn",
               alpha=0.35, origin="lower", extent=rext)
-    ax.imshow(np.ma.masked_where(~unmapped, np.ones(ref_img.shape)), cmap="spring",
+    ax.imshow(np.ma.masked_where(~unmapped, np.zeros(ref_img.shape)), cmap="spring",
               vmin=0, vmax=1, alpha=0.8, origin="lower", extent=rext)
     sc = ax.scatter(gt.x[keep], gt.y[keep], c=np.clip(clear, 0, 0.3), s=3, cmap="viridis",
                     vmin=0, vmax=0.3)
