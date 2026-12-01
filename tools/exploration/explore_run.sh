@@ -21,6 +21,20 @@ fi
 ros2 launch sar_bringup stage0.launch.py world:=$1 gui:=false slam:=true nav:=true explore:=true \
   record:=true run_name:=$2 $EXTRA > $LOG 2>&1 &
 LAUNCH=$!
+# Stop the launch: Ctrl-C (clean: the bag gets its metadata), then, if it hasn't stopped in
+# 30 s, SIGTERM and SIGKILL to its whole process group. Ctrl-C alone isn't enough when this
+# script was itself started in the background of a non-interactive shell (`bash -c '... &'`):
+# the launch then inherits SIGINT ignored, and nothing can undo that, so it kept running
+# (and recording, 3.7 GB) after a run had finished.
+stop_launch() {
+  kill -INT $LAUNCH 2>/dev/null
+  for _ in $(seq 30); do kill -0 $LAUNCH 2>/dev/null || break; sleep 1; done
+  if kill -0 $LAUNCH 2>/dev/null; then
+    echo "launch ignored Ctrl-C: SIGTERM to its process group"
+    kill -TERM -$LAUNCH 2>/dev/null; sleep 10; kill -KILL -$LAUNCH 2>/dev/null
+  fi
+  wait $LAUNCH 2>/dev/null
+}
 end=$((SECONDS+1500))
 until grep -q "Back at the start\|Could not get back" $LOG || [ $SECONDS -ge $end ]; do
   sleep 5
@@ -28,14 +42,14 @@ until grep -q "Back at the start\|Could not get back" $LOG || [ $SECONDS -ge $en
   # so there is no odometry and nothing moves. Stop instead of waiting 25 minutes.
   if grep -q "Could not contact service /controller_manager" $LOG; then
     echo "simulator start-up failed (controller manager not reachable): stopping"
-    kill -INT $LAUNCH; wait $LAUNCH; exit 2
+    stop_launch; exit 2
   fi
 done
 RUN=$(ls -td bags/*_$2 | head -1)
 python3 tools/exploration/save_map.py $RUN/live_map.npz
 # With perception:=true, the victims the robot reports (latched /sar/victims).
 [[ "$EXTRA" == *perception:=true* ]] && python3 tools/perception/save_victims.py $RUN/victims_live.json
-kill -INT $LAUNCH; wait $LAUNCH
+stop_launch
 cp $LOG $RUN/launch.log
 grep "\[explorer\]" $LOG | sed 's/.*\[explorer\]: //' | grep -v "^Goal (\|seen; next"
 ls $RUN $RUN/bag

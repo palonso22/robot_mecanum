@@ -1,4 +1,4 @@
-"""ROS node: live victim detection (Stage 6c). detector.py + tracker.py on the camera.
+"""ROS node: live victim detection (Stage 6c). detector.py + LiDAR fusion + tracker.py.
 
 Inputs:
 - `/cam_1/color/image_raw`, `/cam_1/depth/image_raw` (depth registered to colour; paired by
@@ -8,10 +8,15 @@ Inputs:
   so the pose for a new image is often not there yet: frames wait in a short queue
   (`pending_max`) and are processed as soon as their pose is, dropped after `pending_max_age_s`
   of sim time;
-- `/map` (latest) for the tracker's map check (gate 5).
+- `/scan`: box-shaped clusters (lidar_boxes.find_boxes), placed in `map` with TF at the
+  scan's timestamp (queued like the frames);
+- `/map` (latest), only with `fusion:=false`, for the tracker's map check (gate 5).
 
-Per frame: `detector.detect()` (gates 1-4); every accepted detection, placed in `map`, goes
-to `tracker.Tracker.add()` (gates 5-6).
+Per frame: `detector.detect()` (gates 1-4); with `fusion` (default), each accepted blob is
+paired with a LiDAR box of the scan nearest in time (fusion.pair) and placed at the box's
+centre, or rejected if there is none; frames wait for that scan. Without, it is placed from
+the depth image and the map check applies. Then `tracker.Tracker.add()` (gate 6). Fully
+visible LiDAR boxes also go to a third tracker, **proposals**: boxes of unknown colour.
 
 Outputs:
 - `/sar/candidates`, `/sar/victims` (geometry_msgs/PoseArray, map frame; victims latched,
@@ -19,7 +24,8 @@ Outputs:
 - `/sar/markers` (visualization_msgs/MarkerArray), to see what the method is doing:
   confirmed victims (red cylinders), confirmed **non-victims** (blue cubes: boxes of the
   right size that aren't red, found with the same geometry gates and tracked the same way,
-  for display only), unconfirmed candidates of either (small spheres, orange / light blue;
+  for display only), confirmed **proposals** away from any coloured candidate (grey cubes:
+  "the LiDAR sees a box, the camera hasn't seen its colour"), unconfirmed candidates of either (small spheres, orange / light blue;
   grey while the map has nothing solid there yet), and every single detection where it was
   placed (dots: orange red, light blue other colour), each labelled with detections and
   viewpoints;
@@ -41,13 +47,16 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from std_msgs.msg import ColorRGBA
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from sar_perception.detector import (DetectorConfig, Intrinsics, colour_name, detect,
                                      other_colour_blobs, other_mask)
+from sar_perception.fusion import FusionConfig, nearest_scan, pair
+from sar_perception.fusion import to_map as boxes_to_map
+from sar_perception.lidar_boxes import BoxConfig, find_boxes
 from sar_perception.tracker import Tracker, TrackerConfig
 
 
@@ -80,7 +89,19 @@ class PerceptionNode(Node):
         self.trk_cfg = TrackerConfig(**{
             n: p(f"tracker.{n}", getattr(TrackerConfig, n))
             for n in TrackerConfig.__dataclass_fields__})
+        self.fusion = p("fusion", True)
+        self.fus_cfg = FusionConfig(**{
+            n: p(f"fusion_cfg.{n}", getattr(FusionConfig, n))
+            for n in FusionConfig.__dataclass_fields__})
+        self.box_cfg = BoxConfig(**{
+            n: p(f"lidar_boxes.{n}", getattr(BoxConfig, n))
+            for n in BoxConfig.__dataclass_fields__})
         self.tracker = Tracker(self.trk_cfg)
+        # Proposals: whole LiDAR boxes, whatever their colour (fusion only).
+        self.proposals = Tracker(self.trk_cfg)
+        self.scans = collections.deque(maxlen=30)          # (stamp, [MapBox]) in map
+        self.pending_scans = collections.deque(maxlen=20)
+        self.no_lidar = 0
         # Non-victims: boxes of the right size and shape that aren't red (the blue false
         # victims), found with the same geometry gates and tracked the same way, so RViz can
         # show what the robot saw and ignored. Not used for any decision.
@@ -98,6 +119,9 @@ class PerceptionNode(Node):
         map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, map_qos)
+        if self.fusion:
+            self.create_subscription(LaserScan, p("scan_topic", "/scan"), self.on_scan,
+                                     qos_profile_sensor_data)
         color = message_filters.Subscriber(self, Image, p("color_topic", "/cam_1/color/image_raw"),
                                            qos_profile=qos_profile_sensor_data)
         depth = message_filters.Subscriber(self, Image, p("depth_topic", "/cam_1/depth/image_raw"),
@@ -111,8 +135,9 @@ class PerceptionNode(Node):
         self.debug_pub = self.create_publisher(Image, "/sar/debug_image", 10)
         self.create_timer(0.05, self.process_pending)
         self.create_timer(self.summary_period, self.log_summary)
-        self.get_logger().info("Perception: detector + tracker on /cam_1, publishing "
-                               "/sar/candidates, /sar/victims, /sar/markers")
+        self.get_logger().info(
+            "Perception: detector " + ("+ LiDAR fusion " if self.fusion else "(camera only) ")
+            + "+ tracker on /cam_1, publishing /sar/candidates, /sar/victims, /sar/markers")
 
     # --- inputs ---------------------------------------------------------------------------
 
@@ -121,6 +146,8 @@ class PerceptionNode(Node):
             self.intrinsics = Intrinsics.from_k(msg.k)
 
     def on_map(self, msg):
+        if self.fusion:
+            return                         # the LiDAR pairing replaces the map check
         info = msg.info
         data = np.asarray(msg.data, dtype=np.int16).reshape(info.height, info.width)
         self.grid = (data, info.resolution, (info.origin.position.x, info.origin.position.y))
@@ -141,20 +168,58 @@ class PerceptionNode(Node):
         self.pending.append((color_msg, depth_msg))
         self.process_pending()
 
+    def on_scan(self, msg):
+        self.pending_scans.append(msg)
+
+    def process_scans(self, now):
+        """Queued scans, oldest first, once TF has the LiDAR's pose at their stamp: their
+        box-shaped clusters in `map`."""
+        while self.pending_scans:
+            msg = self.pending_scans[0]
+            stamp = Time.from_msg(msg.header.stamp)
+            try:
+                map_from_laser = _matrix(self.tf_buffer.lookup_transform(
+                    self.map_frame, msg.header.frame_id, stamp).transform)
+            except TransformException:
+                if (now - stamp).nanoseconds * 1e-9 > self.pending_max_age:
+                    self.pending_scans.popleft()
+                    continue
+                return
+            self.pending_scans.popleft()
+            n = len(msg.ranges)
+            angles = msg.angle_min + msg.angle_increment * np.arange(n)
+            t = stamp.nanoseconds * 1e-9
+            boxes = boxes_to_map(find_boxes(np.asarray(msg.ranges), angles, msg.range_min,
+                                            msg.range_max, self.box_cfg), map_from_laser, t)
+            self.scans.append((t, boxes))
+            new = False
+            for b in boxes:
+                if not b.hidden:
+                    new |= self.proposals.add(t, b.center, b.sensor)[1] == "confirmed"
+            if new:
+                self.publish(msg.header.stamp)
+
     def process_pending(self):
-        """Process queued frames, oldest first, as soon as TF has their camera pose."""
+        """Process queued frames, oldest first, as soon as TF has their camera pose (and,
+        with fusion, a scan at least as new as the frame has been processed)."""
         now = self.get_clock().now()
+        if self.fusion:
+            self.process_scans(now)
         while self.pending:
             color_msg, depth_msg = self.pending[0]
             stamp = Time.from_msg(color_msg.header.stamp)
             optical = color_msg.header.frame_id
+            age = (now - stamp).nanoseconds * 1e-9
+            if (self.fusion and age <= self.pending_max_age
+                    and (not self.scans or self.scans[-1][0] < stamp.nanoseconds * 1e-9)):
+                return                                        # wait for the next scan
             try:
                 map_from_optical = _matrix(self.tf_buffer.lookup_transform(
                     self.map_frame, optical, stamp).transform)
                 base_from_optical = _matrix(self.tf_buffer.lookup_transform(
                     self.base_frame, optical, stamp).transform)
             except TransformException:
-                if (now - stamp).nanoseconds * 1e-9 > self.pending_max_age:
+                if age > self.pending_max_age:
                     self.pending.popleft()                    # too old: give up on it
                     self.no_tf += 1
                     continue
@@ -171,12 +236,17 @@ class PerceptionNode(Node):
         camera = map_from_optical[:2, 3]
         t = stamp.nanoseconds * 1e-9
         changed = False
+        scan = nearest_scan(self.scans, t, self.fus_cfg) if self.fusion else None
+        optical_from_map = np.linalg.inv(map_from_optical)
+        grid = None if self.fusion else self.grid
         for b in blobs:
             if not b.accepted:
                 continue
+            xy = self.place(b, map_from_optical, optical_from_map, scan)
+            if xy is None:
+                continue
             self.accepted += 1
-            xy = (map_from_optical @ np.append(b.point, 1.0))[:2]
-            c, what = self.tracker.add(t, xy, camera, self.grid)
+            c, what = self.tracker.add(t, xy, camera, grid)
             self.dots.append((float(xy[0]), float(xy[1]), "red"))
             changed = True
             if what == "confirmed":
@@ -189,8 +259,10 @@ class PerceptionNode(Node):
         for b in others:
             if not b.accepted:
                 continue
-            xy = (map_from_optical @ np.append(b.point, 1.0))[:2]
-            c, what = self.others.add(t, xy, camera, self.grid)
+            xy = self.place(b, map_from_optical, optical_from_map, scan, count=False)
+            if xy is None:
+                continue
+            c, what = self.others.add(t, xy, camera, grid)
             self.dots.append((float(xy[0]), float(xy[1]), "other"))
             changed = True
             self.other_colour[c.id] = colour_name(bgr, b.bbox)
@@ -202,6 +274,19 @@ class PerceptionNode(Node):
             self.publish(color_msg.header.stamp)
         if self.debug_pub.get_subscription_count():
             self.publish_debug(bgr, blobs, color_msg.header)
+
+    def place(self, blob, map_from_optical, optical_from_map, scan, count=True):
+        """Map position of an accepted blob: its LiDAR box's centre (fusion; None if no box
+        matches), or the depth image's estimate."""
+        if not self.fusion:
+            return (map_from_optical @ np.append(blob.point, 1.0))[:2]
+        box = scan and pair(blob, scan[1], optical_from_map, self.intrinsics, self.fus_cfg)
+        if not box:
+            if count:
+                self.no_lidar += 1
+            blob.rejected_by = "no_lidar"                     # for the debug image
+            return None
+        return box.center
 
     # --- outputs --------------------------------------------------------------------------
 
@@ -236,6 +321,8 @@ class PerceptionNode(Node):
         for victim, tracker in ((True, self.tracker), (False, self.others)):
             for c in tracker.candidates:
                 out.markers += self.candidate_markers(c, victim, stamp)
+        for c in self.open_proposals():
+            out.markers += self.proposal_markers(c, stamp)
         self.marker_pub.publish(out)
 
     def candidate_markers(self, c, victim, stamp):
@@ -279,6 +366,34 @@ class PerceptionNode(Node):
         label.text = f"{name}  {len(c.points)} det, {len(c.viewpoints)} views"
         return [m, label]
 
+    def open_proposals(self):
+        """Confirmed LiDAR boxes with no coloured candidate (red or not) near them."""
+        coloured = [c.position for c in self.tracker.candidates + self.others.candidates]
+        r = self.trk_cfg.assoc_radius
+        return [c for c in self.proposals.victims
+                if all((c.position[0] - x) ** 2 + (c.position[1] - y) ** 2 > r * r
+                       for x, y in coloured)]
+
+    def proposal_markers(self, c, stamp):
+        x, y = c.position
+        m = Marker(ns="box, colour unknown", id=20000 + c.id, type=Marker.CUBE,
+                   action=Marker.ADD)
+        m.header.frame_id, m.header.stamp = self.map_frame, stamp
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, 0.15
+        m.pose.orientation.w = 1.0
+        m.scale.x = m.scale.y = 0.25
+        m.scale.z = 0.3
+        m.color = ColorRGBA(r=0.55, g=0.55, b=0.55, a=0.6)
+        label = Marker(ns="box, colour unknown label", id=20000 + c.id,
+                       type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
+        label.header = m.header
+        label.pose.position.x, label.pose.position.y, label.pose.position.z = x, y, 0.45
+        label.pose.orientation.w = 1.0
+        label.scale.z = 0.1
+        label.color = ColorRGBA(r=0.85, g=0.85, b=0.85, a=1.0)
+        label.text = f"box? #{c.id} (LiDAR, {len(c.viewpoints)} views)"
+        return [m, label]
+
     def publish_debug(self, bgr, blobs, header):
         img = bgr.copy()
         for u0, v0, w, h in other_colour_blobs(bgr, self.det_cfg):
@@ -303,6 +418,9 @@ class PerceptionNode(Node):
             f"{len(self.tracker.floating)} floating candidates, "
             f"{len(self.tracker.candidates)} candidates, {len(self.tracker.victims)} victims, "
             f"{len(self.others.victims)} non-victim boxes"
+            + (f", {self.no_lidar} red blobs with no LiDAR box, "
+               f"{len(self.open_proposals())} LiDAR boxes of unknown colour"
+               if self.fusion else "")
             + (f", {self.no_tf} frames without TF" if self.no_tf else ""))
 
 

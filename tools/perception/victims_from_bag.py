@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Stage 6b: detector + tracker over a recorded run, offline, scored against the world.
+"""Stage 6b/6c: detector + LiDAR fusion + tracker over a recorded run, offline, scored
+against the world.
 
     python3 tools/perception/victims_from_bag.py bags/<run> --world <maze>_victimas.world
-        [--no-map-check] [--out image.png]
+        [--camera-only [--no-map-check]] [--out image.png]
 
 For every camera frame: sar_perception.detector (gates 1-4), each accepted detection placed
-in `map` with the SLAM pose (recorded TF) and fed to sar_perception.tracker (gate 5: next to
-an occupied cell of the run's map; gate 6: multi-view confirmation). The recording has no
-/map, so gate 5 uses the map saved at the end of the run (<run>/live_map.npz); live (6c)
-it uses the latest one, re-checking candidates on every map update.
+in `map` with the SLAM pose (recorded TF), then:
+
+- default, **fusion** (sar_perception.fusion): paired with a box-shaped LiDAR cluster from
+  the nearest /scan (lidar_boxes), placed at the cluster's centre; no cluster, rejected.
+  Every LiDAR box also goes to a **proposals** tracker (boxes of unknown colour);
+- `--camera-only` (6b): at the camera's position, with gate 5 (next to an occupied cell of
+  the map saved at the end of the run, <run>/live_map.npz; live, the latest map).
+
+Then sar_perception.tracker (gate 6: multi-view confirmation).
 
 Prints the candidates and confirmed victims, and scores the victims with
 tools/eval/victims.py twice: as reported (map frame = world frame), and after the best-fit
@@ -31,13 +37,34 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "eval"))
 sys.path.insert(0, HERE)
 
-from bag_reader import read_odometry, read_tf_trajectory, run_info  # noqa: E402
+from bag_reader import read_odometry, read_scans, read_tf_trajectory, run_info  # noqa: E402
 from detector_from_bag import read_frames, static_transform_3d, to_map  # noqa: E402
 from trajectory import align_best, associate, interpolate  # noqa: E402
 from victims import align, score, summary, world_boxes  # noqa: E402
 
 from sar_perception.detector import DetectorConfig, detect  # noqa: E402
+from sar_perception.fusion import FusionConfig, nearest_scan, pair  # noqa: E402
+from sar_perception.fusion import to_map as boxes_to_map  # noqa: E402
+from sar_perception.lidar_boxes import find_boxes  # noqa: E402
 from sar_perception.tracker import Tracker  # noqa: E402
+
+
+def pose_matrix(x, y, yaw):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, -s, 0, x], [s, c, 0, y], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+
+
+def lidar_boxes(run, slam, base_frame):
+    """[(stamp, [MapBox])] for every scan inside the SLAM trajectory."""
+    st, ranges, angles, rmin, rmax, frame = read_scans(run)
+    base_from_laser = static_transform_3d(run, base_frame, frame)
+    ok = (st >= slam.t[0]) & (st <= slam.t[-1])
+    poses = interpolate(slam, st[ok])
+    out = []
+    for n, (t, r) in enumerate(zip(st[ok], ranges[ok])):
+        m = pose_matrix(poses.x[n], poses.y[n], poses.yaw[n]) @ base_from_laser
+        out.append((float(t), boxes_to_map(find_boxes(r, angles, rmin, rmax), m, float(t))))
+    return out
 
 
 def main(argv=None):
@@ -45,7 +72,9 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run")
     ap.add_argument("--world", required=True)
-    ap.add_argument("--no-map-check", action="store_true", help="skip gate 5")
+    ap.add_argument("--camera-only", action="store_true",
+                    help="no LiDAR fusion: camera positions and the map check (6b)")
+    ap.add_argument("--no-map-check", action="store_true", help="with --camera-only: skip gate 5")
     ap.add_argument("--base-frame", default="base_footprint")
     ap.add_argument("--out")
     args = ap.parse_args(argv)
@@ -61,22 +90,39 @@ def main(argv=None):
     poses = interpolate(slam, stamps[inside])
     grid = None
     map_path = os.path.join(args.run, "live_map.npz")
-    if not args.no_map_check:
+    if args.camera_only and not args.no_map_check:
         m = np.load(map_path)
         grid = (m["data"].astype(np.int16), float(m["res"]), tuple(m["origin"]))
     boxes = world_boxes(args.world)
 
-    tracker = Tracker()
-    events, accepted = [], 0
-    cfg = DetectorConfig()
+    tracker, proposals = Tracker(), Tracker()
+    events, accepted, no_lidar = [], 0, 0
+    cfg, fcfg = DetectorConfig(), FusionConfig()
+    scans = [] if args.camera_only else lidar_boxes(args.run, slam, args.base_frame)
+    si = 0
     for n, (t, bgr, depth) in enumerate(frames):
+        while si < len(scans) and scans[si][0] <= t + fcfg.max_scan_dt:
+            for mb in scans[si][1]:                        # every whole LiDAR box: a proposal
+                if not mb.hidden:
+                    proposals.add(scans[si][0], mb.center, mb.sensor)
+            si += 1
         pose = (poses.x[n], poses.y[n], poses.yaw[n])
         camera = to_map(pose, base_from_optical, np.zeros(3))
+        map_from_optical = pose_matrix(*pose) @ base_from_optical
+        near = None if args.camera_only else nearest_scan(scans[max(si - 5, 0):si], t, fcfg)
         for b in detect(bgr, depth, k, cfg, base_from_optical):
             if not b.accepted:
                 continue
+            if args.camera_only:
+                xy = to_map(pose, base_from_optical, b.point)
+            else:
+                mb = near and pair(b, near[1], np.linalg.inv(map_from_optical), k, fcfg)
+                if not mb:
+                    no_lidar += 1
+                    continue
+                xy = mb.center
             accepted += 1
-            c, what = tracker.add(t, to_map(pose, base_from_optical, b.point), camera, grid)
+            c, what = tracker.add(t, xy, camera, grid)
             if what == "confirmed":
                 events.append((t - stamps[0], c.id, c.position))
 
@@ -87,8 +133,10 @@ def main(argv=None):
     aligned = [tuple(p) for p in align(victims, theta, tx, ty)] if victims else []
     raw, fitted = score(victims, boxes), score(aligned, boxes)
 
-    print(f"{name}: {len(frames)} frames, {accepted} accepted detections, "
-          f"{len(tracker.floating)} floating candidates (gate 5), "
+    print(f"{name} ({'camera only' if args.camera_only else 'camera + LiDAR'}): "
+          f"{len(frames)} frames, {accepted} accepted detections"
+          + (f", {no_lidar} blobs with no LiDAR box" if not args.camera_only else "")
+          + f", {len(tracker.floating)} floating candidates (gate 5), "
           f"{len(tracker.candidates)} candidates, {len(tracker.victims)} victims")
     for c in sorted(tracker.candidates, key=lambda c: -len(c.points)):
         x, y = c.position
@@ -100,6 +148,18 @@ def main(argv=None):
               f"{100 * d:.0f} cm")
     for t, cid, pos in events:
         print(f"  confirmed #{cid} at {t:.0f} s")
+    if not args.camera_only:
+        # Proposals: LiDAR boxes confirmed by gate 6, away from any red candidate.
+        props = [c for c in proposals.victims
+                 if all(math.hypot(c.position[0] - v.position[0],
+                                   c.position[1] - v.position[1]) > 0.35
+                        for v in tracker.candidates)]
+        on_box = [c for c in props if min(math.hypot(b[1] - c.position[0], b[2] - c.position[1])
+                                          for b in boxes) <= 0.25]
+        print(f"LiDAR proposals (confirmed, not red): {len(props)}, {len(on_box)} on a real "
+              f"box (" + ", ".join(sorted({min(boxes, key=lambda b: math.hypot(
+                  b[1] - c.position[0], b[2] - c.position[1]))[0] for c in on_box})) + "), "
+              f"{len(props) - len(on_box)} elsewhere")
     print(f"as reported:     {summary(raw)}")
     print(f"SLAM-aligned:    {summary(fitted)}   (best fit: rotation "
           f"{math.degrees(theta):+.1f} deg, shift ({100 * tx:+.0f}, {100 * ty:+.0f}) cm)")

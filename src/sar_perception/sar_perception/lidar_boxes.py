@@ -10,11 +10,15 @@ corner, standing in front of whatever is behind it. `find_boxes()`:
 2. keeps **box-shaped** clusters: at least `min_points`; a straight face (one side) or an L
    (two sides meeting at a corner), each side at most `max_side`, the whole cluster at least
    `min_extent` across (a 2 cm wall tip seen end-on is smaller);
-3. keeps **foreground** ones: just past both ends the scan is *farther* (or empty), i.e. the
-   object stands in front of what is behind it. A wall segment cut short by something nearer
-   in front of it fails this on that end;
-4. estimates the **centre**: a straight face's midpoint pushed half a box away from the
-   sensor; an L's corner point moved half a box along both sides.
+3. keeps **foreground** ones: past at least one end the scan is *farther* by `foreground`
+   (or empty): the object stands out in front of what is behind it. Past the other end it
+   may be about as far (a box beside a wall) or *nearer*: a box **partly hidden** behind a
+   wall edge, as the camera often sees them in the narrow passages (detector.py's hidden-box
+   rule). Both ends hidden, or neither free: rejected (a stretch of far wall seen between
+   nearer things);
+4. estimates the **centre**: an L's corner point moved half a box along both sides; a
+   straight face's midpoint pushed half a box away from the sensor or, when one end is
+   hidden, half a box in from the free end (the box's real edge), kind "partial".
 
 Points and results are in the scan's frame (x forward, y left).
 """
@@ -41,10 +45,13 @@ class BoxConfig:
 class LidarBox:
     center: tuple                    # (x, y) estimated box centre
     points: np.ndarray               # (N, 2) the cluster
-    kind: str                        # "face" or "corner"
+    kind: str                        # "face", "corner" or "partial" (face, one end hidden)
     sides: tuple                     # side lengths (m)
     bearing: tuple                   # (first, last) ray angle of the cluster (rad)
     range: float                     # m, nearest point
+    hidden: bool = False             # one end hidden by something nearer: only part seen.
+                                     # Fine to pair with a coloured blob; alone, too much like
+                                     # a stretch of wall seen past a nearer edge
 
 
 def scan_points(ranges, angles, range_min, range_max):
@@ -106,14 +113,18 @@ def shape(p, cfg):
                       float(math.hypot(*(p[-1] - p[k])))), k
 
 
-def centre(p, kind, k, cfg):
+def centre(p, kind, k, cfg, free_end=None):
+    """free_end: for a "partial" face, 0 or -1, the index of the end that is not hidden."""
     half = cfg.box_size / 2
-    if kind == "face":
-        mid = (p[0] + p[-1]) / 2
+    if kind in ("face", "partial"):
         d = p[-1] - p[0]
-        nrm = np.array([d[1], -d[0]]) / max(math.hypot(*d), 1e-9)
+        along = d / max(math.hypot(*d), 1e-9)
+        nrm = np.array([along[1], -along[0]])
+        mid = (p[0] + p[-1]) / 2
         if nrm @ mid < 0:                                    # away from the sensor
             nrm = -nrm
+        if kind == "partial":
+            mid = p[free_end] + half * (along if free_end == 0 else -along)
         return mid + half * nrm
     c = p[k]
     u1 = (p[0] - c) / max(math.hypot(*(p[0] - c)), 1e-9)
@@ -121,15 +132,14 @@ def centre(p, kind, k, cfg):
     return c + half * (u1 + u2)
 
 
-def _farther_beyond(ranges, ok, i, step, r_end, cfg):
-    """Whether the scan just past index i (in direction step) is farther than r_end, or
-    empty: the object at i stands in front."""
+def _beyond(ranges, ok, i, step, r_end, cfg):
+    """What the scan is just past index i (in direction step): "free" (farther than r_end by
+    `foreground`, or empty), "hidden" (nearer: something in front of the end), or "beside"
+    (about as far: another object next to it)."""
     j = i + step
-    if j < 0 or j >= len(ranges):
-        return True
-    if not ok[j]:
-        return True
-    return ranges[j] > r_end + cfg.foreground
+    if j < 0 or j >= len(ranges) or not ok[j] or ranges[j] > r_end + cfg.foreground:
+        return "free"
+    return "hidden" if ranges[j] < r_end else "beside"
 
 
 def find_boxes(ranges, angles, range_min, range_max, cfg=None):
@@ -149,11 +159,14 @@ def find_boxes(ranges, angles, range_min, range_max, cfg=None):
         kind, sides, k = shape(p, cfg)
         if kind is None or max(sides) > cfg.max_side:
             continue
-        if not (_farther_beyond(r, ok, i0, -1, r[i0], cfg)
-                and _farther_beyond(r, ok, i1, +1, r[i1], cfg)):
+        ends = (_beyond(r, ok, i0, -1, r[i0], cfg), _beyond(r, ok, i1, +1, r[i1], cfg))
+        if "free" not in ends or ends == ("hidden", "hidden"):
             continue
-        c = centre(p, kind, k, cfg)
+        free_end = None
+        if "hidden" in ends and kind == "face":
+            kind, free_end = "partial", 0 if ends[0] == "free" else -1
+        c = centre(p, kind, k, cfg, free_end)
         out.append(LidarBox(center=(float(c[0]), float(c[1])), points=p, kind=kind,
                             sides=sides, bearing=(float(angles[i0]), float(angles[i1])),
-                            range=float(r[i0:i1 + 1].min())))
+                            range=float(r[i0:i1 + 1].min()), hidden="hidden" in ends))
     return out

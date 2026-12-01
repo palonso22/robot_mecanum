@@ -89,3 +89,22 @@ def test_long_wall_piece_is_not_a_box():
 def test_two_boxes():
     boxes = run(corridor(1.6) + box(1.2, 0.4) + box(2.2, -0.4))
     assert sorted(round(b.center[0], 1) for b in boxes) == [1.2, 2.2]
+
+
+def test_box_beside_a_wall():
+    # A box 10 cm from a wall ending level with its face: past that end the scan hits the
+    # wall's end at about the same range. Its other end stands out: still a box.
+    wall = [((1.375, 0.235), (4.0, 0.235))]
+    boxes = run(wall + box(1.5, 0.0) + [((3.0, -2.0), (3.0, 2.0))])
+    assert len(boxes) == 1 and boxes[0].kind == "face"
+    assert boxes[0].center == pytest.approx((1.5, 0.0), abs=0.02)
+
+
+def test_box_partly_hidden_behind_a_wall_edge():
+    # A wall from the left ends at y = 0.05, 0.6 m ahead; the box behind it, centred on the
+    # axis 1.5 m ahead, shows only part of its face. The centre comes from the visible edge.
+    wall = [((0.6, 0.05), (0.6, 2.0)), ((0.62, 0.05), (0.62, 2.0))]
+    boxes = run(wall + box(1.5, 0.0) + [((3.0, -2.0), (3.0, 2.0))])
+    (b,) = [b for b in boxes if b.center[0] > 1.0]
+    assert b.kind == "partial"
+    assert b.center == pytest.approx((1.5, 0.0), abs=0.03)
