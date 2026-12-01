@@ -81,6 +81,12 @@ class FollowerConfig:
     # to the walls (2.75 cm a side for the 0.22 m robot); the global costmap's footprint is
     # padded by the same 2 cm (nav2.yaml) so the planner only uses gaps this follower drives.
     margin: float = 0.02
+    # The scan is up to ~0.1 s old when a command is checked: the robot has moved that much
+    # further than the check knows. Above `near_max_speed` (the speed near walls, where 2 cm
+    # was tested in every run) the margin needed grows by this x the extra speed: 3 cm at
+    # 0.25 m/s, 5.5 at 0.5. At 0.5 m/s with a flat 2 cm a maze_4 run passed a wall corner at
+    # 0.8 cm. Growing from zero speed instead pushed tight spots into sideways dithering.
+    scan_latency: float = 0.1         # s
     lookahead: float = 0.4            # m along the path
     close_lookaheads: tuple = (0.2, 0.1)   # m; nearer carrots tried when the wish is blocked
     max_speed: float = 0.5            # m/s, translation (any direction), in the open
@@ -380,15 +386,21 @@ def _cap(vx, vy, vmax):
     return (vx, vy) if v <= vmax else (vx * vmax / v, vy * vmax / v)
 
 
+def needed(now, vx, vy, cfg):
+    """Clearance a command must keep: the margin plus what the robot travels while the scan
+    is old; already closer than the margin (squeezed through a gap): not getting closer."""
+    need = cfg.margin + cfg.scan_latency * max(math.hypot(vx, vy) - cfg.near_max_speed, 0.0)
+    return need if now >= need else max(min(now, need) - 0.002, 0.005)
+
+
 def is_safe(points, vx, vy, wz, cfg):
-    """Whether holding (vx, vy, wz) keeps the margin (or, if already inside it, never gets
-    closer): the same test `follow()` applies to its candidates."""
+    """Whether holding (vx, vy, wz) keeps the needed clearance (`needed`): the same test
+    `follow()` applies to its candidates."""
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
     if len(pts):
         pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= cfg.check_radius]
     now = footprint_clearance(pts, cfg)
-    need = cfg.margin if now >= cfg.margin else max(now - 0.002, 0.005)
-    return trajectory_clearance(pts, vx, vy, wz, cfg) >= need
+    return trajectory_clearance(pts, vx, vy, wz, cfg) >= needed(now, vx, vy, cfg)
 
 
 def follow(path, pose, points, cfg=None, start_index=0):
@@ -465,7 +477,7 @@ def follow(path, pose, points, cfg=None, start_index=0):
     for vx, vy, w, label in options:
         if tight and not can_go_on(pts, vx, vy, w, direction, cfg, need, heading_error):
             continue                                        # a turn that leaves it stuck
-        if trajectory_clearance(pts, vx, vy, w, cfg) >= need:
+        if trajectory_clearance(pts, vx, vy, w, cfg) >= needed(now, vx, vy, cfg):
             return Command(vx, vy, w, carrot=carrot, reason=label, clearance=now,
                            gap=gap), index
     tried = ", ".join(

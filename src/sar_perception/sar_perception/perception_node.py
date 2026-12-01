@@ -41,6 +41,9 @@ Outputs:
   accepted (with its distance), yellow = rejected (with the gate), and grey "not red" boxes
   round other strongly coloured blobs, such as the blue false victims (display only: the
   detector ignores them at its colour gate);
+- `/sar/seen` (nav_msgs/OccupancyGrid, latched, every `seen_period_s`): the floor the camera
+  has seen (100) or not (0), from the depth image of every `seen_every`-th frame
+  (coverage.py), on a fixed 20 x 20 m grid; the mission's search (Stage 7b) reads it;
 - the log: every new victim, and a summary every `summary_period_s`.
 """
 import collections
@@ -66,6 +69,7 @@ from sar_perception.detector import (DetectorConfig, Intrinsics, colour_name, de
                                      other_colour_blobs, other_mask, red_mask)
 from sar_perception.fusion import (FusionConfig, StandConfig, free_standing, look_at,
                                    nearest_scan, pair)
+from sar_perception.coverage import CoverageConfig, SeenGrid, view_rays
 from sar_perception.fusion import to_map as boxes_to_map
 from sar_perception.lidar_boxes import BoxConfig, find_boxes
 from sar_perception.tracker import Tracker, TrackerConfig
@@ -156,6 +160,11 @@ class PerceptionNode(Node):
         self.cand_pub = self.create_publisher(PoseArray, "/sar/candidates", 10)
         self.victim_pub = self.create_publisher(PoseArray, "/sar/victims", map_qos)
         self.inspect_pub = self.create_publisher(String, "/sar/to_inspect", map_qos)
+        self.cov_cfg = CoverageConfig()
+        self.seen = SeenGrid(self.cov_cfg)
+        self.seen_every = p("seen_every", 2)
+        self.seen_pub = self.create_publisher(OccupancyGrid, "/sar/seen", map_qos)
+        self.create_timer(p("seen_period_s", 1.0), self.publish_seen)
         self.marker_pub = self.create_publisher(MarkerArray, "/sar/markers", 10)
         self.debug_pub = self.create_publisher(Image, "/sar/debug_image", 10)
         self.create_timer(0.05, self.process_pending)
@@ -263,6 +272,8 @@ class PerceptionNode(Node):
         if depth_msg.encoding == "16UC1":
             depth /= 1000.0
         blobs = detect(bgr, depth, self.intrinsics, self.det_cfg, base_from_optical)
+        if self.frames % self.seen_every == 0:
+            self.seen.mark(*view_rays(depth, self.intrinsics, map_from_optical, self.cov_cfg))
         camera = map_from_optical[:2, 3]
         t = stamp.nanoseconds * 1e-9
         changed = False
@@ -515,6 +526,19 @@ class PerceptionNode(Node):
         msg = self.bridge.cv2_to_imgmsg(img, "bgr8")
         msg.header = header
         self.debug_pub.publish(msg)
+
+    def publish_seen(self):
+        msg = OccupancyGrid()
+        msg.header.frame_id = self.map_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        c = self.cov_cfg
+        n = self.seen.seen.shape[0]
+        msg.info.resolution = c.resolution
+        msg.info.width = msg.info.height = n
+        msg.info.origin.position.x, msg.info.origin.position.y = c.origin
+        msg.info.origin.orientation.w = 1.0
+        msg.data = (self.seen.seen.astype(np.int8) * 100).ravel().tolist()
+        self.seen_pub.publish(msg)
 
     def proposal_counts(self):
         out = {"undecided": 0, "not a victim": 0, "wall": 0, "wall end": 0, "unmapped": 0,

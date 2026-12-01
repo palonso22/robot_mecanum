@@ -12,6 +12,10 @@ rest; then, instead of driving straight home as the explorer does:
   the explorer's passable cells and driving distances); the robot drives there, faces it and
   waits `look_s` while perception gets frames from there. A drive that makes no progress for
   `stuck_timeout_s` is cancelled and counts as a failed attempt;
+- **SEARCHING** (7b): perception publishes the floor its camera has seen on `/sar/seen`;
+  with less than `search.coverage_goal` of the floor that matters seen, `search.search_pose()`
+  finds the pose that would see the most unseen floor per metre driven; drive there, face
+  that way, look; until enough is seen or no pose is worth it;
 - **RETURNING** to where it started, then **DONE**, with a summary in the log.
 
 Outputs: `/mission/markers` (the target being inspected and the pose it is seen from),
@@ -19,10 +23,14 @@ the log (every decision; a summary at the end).
 """
 import dataclasses
 import json
+import math
+
+import numpy as np
 
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point
+from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import ColorRGBA, String
 from visualization_msgs.msg import Marker, MarkerArray
@@ -30,6 +38,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 from sar_exploration.explorer_node import DONE, EXPLORING, RETURNING, ExplorerNode
 from sar_exploration.frontiers import find_frontiers
 from sar_mission.inspection import InspectConfig, inspection_pose
+from sar_mission.search import SearchConfig, search_pose
+from sar_perception.coverage import CoverageConfig, cell_centres, target_cells
 from sar_mission import mission as M
 
 INSPECTING = "inspecting"
@@ -50,8 +60,59 @@ class MissionNode(ExplorerNode):
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, "/sar/to_inspect", self.on_targets, latched)
+        self.search_cfg = SearchConfig(**{
+            f.name: p(f"search.{f.name}", f.default) for f in dataclasses.fields(SearchConfig)})
+        self.coverage_goal = p("search.coverage_goal", 0.95)
+        self.search_enabled = p("search.enabled", True)
+        self.seen = None                                   # latest /sar/seen
+        self.coverage = None                               # fraction, last computed
+        self.create_subscription(OccupancyGrid, "/sar/seen", self.on_seen, latched)
         self.mission_pub = self.create_publisher(MarkerArray, "/mission/markers", 10)
         self.get_logger().info("Mission: explore, then inspect /sar/to_inspect, then return")
+
+    def on_seen(self, msg):
+        self.seen = msg
+
+    def unseen_on_map(self):
+        """(unseen floor that matters on the map's grid, fraction seen), or (None, None)."""
+        if self.seen is None or self.map is None:
+            return None, None
+        grid = self.grid()
+        target = target_cells(grid, CoverageConfig())
+        i = self.seen.info
+        seen = np.asarray(self.seen.data, dtype=np.int8).reshape(i.height, i.width) > 50
+        xy = cell_centres(grid)
+        sj = np.floor((xy[..., 0] - i.origin.position.x) / i.resolution).astype(int)
+        si = np.floor((xy[..., 1] - i.origin.position.y) / i.resolution).astype(int)
+        ok = (si >= 0) & (si < i.height) & (sj >= 0) & (sj < i.width)
+        seen_map = np.zeros(target.shape, dtype=bool)
+        seen_map[ok] = seen[si[ok], sj[ok]]
+        n = int(target.sum())
+        return target & ~seen_map, (float((target & seen_map).sum()) / n if n else 1.0)
+
+    def searcher(self, pose):
+        """search() -> SearchPose or None (enough floor seen, or no pose worth a trip)."""
+        if not self.search_enabled:
+            return None
+
+        def search():
+            unseen, frac = self.unseen_on_map()
+            if unseen is None:
+                return None
+            self.coverage = frac
+            if frac >= self.coverage_goal:
+                self.get_logger().info(f"Search done: the camera has seen {100 * frac:.1f} % "
+                                       "of the floor")
+                return None
+            data, res, origin = self.grid()
+            result = find_frontiers(data, res, origin, pose[:2], self.cfg)
+            sp = search_pose(data, res, origin, unseen, result.passable, result.distance,
+                             self.mission.search_poses, self.search_cfg)
+            if sp is None:
+                self.get_logger().info(f"Search done: {100 * frac:.1f} % of the floor seen, "
+                                       "no pose would see enough more")
+            return sp
+        return search
 
     def on_targets(self, msg):
         try:
@@ -112,14 +173,23 @@ class MissionNode(ExplorerNode):
                                    "up this inspection pose")
             self.cancel()
             self.mission.arrived(False, self.now())
-        action = self.mission.step(self.now(), self.planner(pose))
+        action = self.mission.step(self.now(), self.planner(pose), self.searcher(pose))
         self.print_log()
         if action is not None:
             self.do(action)
         self.publish_mission_markers()
 
     def do(self, action):
-        if action.kind == "goto":
+        if action.kind == "goto" and action.target.key[0] == "search":
+            sp = action.pose
+            ahead = (sp.x + math.cos(sp.yaw), sp.y + math.sin(sp.yaw))
+            self.inspection = (ahead, sp)
+            self.get_logger().info(
+                f"Searching ({100 * (self.coverage or 0):.1f} % of the floor seen): from "
+                f"({sp.x:.2f}, {sp.y:.2f}) facing {math.degrees(sp.yaw):.0f} deg, "
+                f"{sp.gain:.2f} m2 unseen, {sp.drive:.1f} m drive")
+            self.send_pose((sp.x, sp.y), sp.yaw)
+        elif action.kind == "goto":
             t, ip = action.target, action.pose
             self.inspection = (t.xy, ip)
             self.get_logger().info(
@@ -139,7 +209,7 @@ class MissionNode(ExplorerNode):
             self.inspection = None
             c = self.mission.counts()
             self.get_logger().info(
-                f"Inspection over ({action.why}): {c['settled']} settled, "
+                f"Inspection and search over ({action.why}): {c['settled']} settled, "
                 f"{c['given up']} given up, {self.summary()}")
             self.start_return()
 
@@ -158,12 +228,15 @@ class MissionNode(ExplorerNode):
             return
         goal, self.goal, self.goal_handle = self.goal, None, None
         ok = status == GoalStatus.STATUS_SUCCEEDED
+        what = ("search" if self.mission.current is not None
+                and self.mission.current.key[0] == "search" else "inspection")
         if not ok:
-            self.get_logger().warn(f"Could not reach the inspection pose "
+            self.get_logger().warn(f"Could not reach the {what} pose "
                                    f"({goal[0]:.2f}, {goal[1]:.2f})")
         else:
-            self.get_logger().info(f"At the inspection pose; looking for "
-                                   f"{self.mission.cfg.look_s:.0f} s")
+            look = (self.mission.cfg.search_look_s if what == "search"
+                    else self.mission.cfg.look_s)
+            self.get_logger().info(f"At the {what} pose; looking for {look:.0f} s")
         self.mission.arrived(ok, self.now())
 
     def print_log(self):
@@ -203,6 +276,10 @@ class MissionNode(ExplorerNode):
         if self.state in (INSPECTING, RETURNING, DONE) and self.mission.targets:
             c = self.mission.counts()
             s += f", inspections: {c['settled']} settled, {c['given up']} given up"
+        if self.mission.search_poses or self.coverage is not None:
+            s += (f", search poses: {len(self.mission.search_poses)}"
+                  + (f", floor seen by the camera {100 * self.coverage:.1f} %"
+                     if self.coverage is not None else ""))
         return s
 
 

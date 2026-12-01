@@ -31,7 +31,7 @@ Starting point (branch `slam`, commit `0d6f278`): simulator, robot description a
 | 4. Compare with slam_toolbox | not started |
 | 5. Navigation and frontier exploration | done, `ideal` wheels: Nav2 on the live map, frontier explorer maps maze_1 and maze_3 on its own and returns to the start: [notes/stage5_navigation_exploration.md](../notes/stage5_navigation_exploration.md) |
 | 6. Victim detection | Done: detector, tracker and live node with camera + LiDAR fusion (live: 7/8 victims over 3 worlds, 0 false; the miss seen from one viewpoint only); navigation in the box worlds with our own LiDAR-checked navigator: [notes/stage6_victim_detection.md](../notes/stage6_victim_detection.md) |
-| 7. Mission | 7a (inspection) done: 8/8 victims, 0 false, 0 blocked on maze_1/2/3; 7b (camera coverage) and 7c (time limit, return) to do: [notes/stage7_mission.md](../notes/stage7_mission.md) |
+| 7. Mission | 7a (inspection) done: 8/8 victims, 0 false, 0 blocked on maze_1/2/3; 7b (camera coverage) done: 97-99 % of the floor seen, 10/10 victims on maze_1-4; 7c (time limit, return, victims follow loop closures) to do: [notes/stage7_mission.md](../notes/stage7_mission.md) |
 | 8. Evaluation on many mazes | not started |
 
 ## What the simulator gives us (verified)
@@ -232,17 +232,30 @@ viewpoint only), back at the start, also when a time limit runs out.
   seen grid). Inspection pose: a free cell 0.8–1.5 m from the box, line of sight on the map,
   ≥ 0.3 m from the box's existing viewpoints (a new view for gate 6), facing it. On arrival
   wait ~2 s of frames; not settled → one more pose, then report it "unconfirmed".
-- **7b, camera coverage** (`coverage.py`): frontier exploration finishes when the LiDAR has
-  seen everything, but the camera sees only ~2.5 m within its 60° field of view. Mark the
-  floor cells the camera has seen (ray-cast its view on the SLAM map, stopped by walls,
-  during every phase, kept in map coordinates) and send the robot to the poses that see the
-  most unseen free floor per metre travelled, until ~95 % is seen or the gain is too small.
+- **7b, camera coverage** (`sar_perception/coverage.py`, no ROS): frontier exploration
+  finishes when the LiDAR has seen everything, but the camera sees only ~2 m within its 60 deg
+  field of view. **Seen grid from the depth image**: per image column (~40 a frame), the
+  nearest depth at box height (0-0.30 m) is how far the camera sees that way; the floor cells
+  along that ray up to it (at most ~2 m, the field of view narrowed by half a box: the
+  detector rejects boxes touching the border) are seen. Computed in perception with each
+  frame's exact pose, kept in fixed map coordinates, published as `/sar/seen`. "Floor that
+  matters": free cells where a box's centre could stand (>= ~0.13 m from walls).
+  **SEARCHING** after mapping and its inspections: candidate poses (cells with room to turn,
+  headings every 30 deg), the one with the most unseen floor per metre driven; drive there,
+  face that way; candidates found meanwhile are inspected as usual. Done at 95 % of that
+  floor seen, or when the best pose adds under ~0.25 m2. **Test**: first offline, the camera
+  coverage at the end of mapping in the three 7a recordings; then live on maze_1/2/3 (no
+  regressions) and maze_4 (unused so far).
 - **7c, time limit and return**: `time_limit_s` 600 (simulated); return when the time left
   is under the estimated drive home (path length / average speed × margin); tested once with
   a 2-minute limit. The navigator's occasional stall on the way home: find the cause, and
   retry the return (back off, replan) instead of stopping at "Could not get back".
   Optional `expected_victims` (default unset: the robot doesn't know, as on a real search):
   once that many victims are confirmed, stop searching and return early.
+  Victims that follow the map: store each confirmed victim relative to the SLAM keyframe
+  that saw it, so a loop closure moves it with the map (7b, maze_3: a 2 deg heading error
+  picked up at 0.5 m/s while turning ~50 deg/s left two victims ~13 cm off after the loop
+  closure fixed the pose); and cap the turn rate when driving fast.
 - Output: `/sar/victims` (confirmed victims, `PoseArray` in `map`) + markers; a final summary
   in the log. Evaluation on maze_1/2/3 live against the Stage 6 baseline: victims, false,
   error, mission time and distance, floor seen by the camera, inspections (useful or not),

@@ -12,7 +12,12 @@ gets frames from there.
   victims are confirmed early); then mapping resumes ("resume"). Farther ones wait. With no
   pose yet the candidate just waits too: the map is still growing.
 - **After mapping**, the rest, nearest first, wherever they are; no pose at all (nowhere
-  reachable sees it) gives a candidate up; nothing left: **return** to the start, then DONE.
+  reachable sees it) gives a candidate up.
+- **Searching** (7b), when nothing is left to inspect after mapping: the node's
+  `search()` (search.search_pose on what the camera hasn't seen) gives a pose to look from;
+  drive there, face that way, look `search_look_s`; candidates seen meanwhile are inspected
+  first. `search()` returning None (enough floor seen, or no pose worth it), or
+  `max_search_poses` reached: **return** to the start, then DONE.
 
 A target that drops off the list (confirmed, decided, or merged into another) is settled;
 one still there after the look gets another pose (away from the poses already tried, whether
@@ -24,7 +29,8 @@ The node does the driving and reports back with `arrived(ok)`.
 """
 from dataclasses import dataclass, field
 
-MAPPING, INSPECTING, RETURNING, DONE = "mapping", "inspecting", "returning", "done"
+MAPPING, INSPECTING, SEARCHING, RETURNING, DONE = (
+    "mapping", "inspecting", "searching", "returning", "done")
 
 
 @dataclass
@@ -32,6 +38,8 @@ class MissionConfig:
     look_s: float = 2.0               # s at an inspection pose, for frames from there
     max_attempts: int = 2             # inspection poses per target
     near_drive: float = 2.0           # m; during mapping, only candidates this close
+    search_look_s: float = 1.0        # s at a search pose
+    max_search_poses: int = 15
 
 
 @dataclass
@@ -63,6 +71,7 @@ class Mission:
         self.phase = None             # "driving" / "looking"
         self.look_start = None
         self.log = []                 # (time, text) of decisions, for the summary
+        self.search_poses = []        # (x, y) of search poses driven to
 
     # --- inputs ---------------------------------------------------------------------------
 
@@ -97,23 +106,33 @@ class Mission:
             return
         if ok:
             self.phase, self.look_start = "looking", now
+        elif self.current.key[0] == "search":
+            self._note(now, "could not reach the search pose")
+            self.current, self.phase = None, None
         else:
             self._attempt_over(now, "could not drive there")
 
     # --- the decision ---------------------------------------------------------------------
 
-    def step(self, now, plan):
-        """One decision. plan(target) -> InspectionPose or None (the node's map search).
-        Returns an Action, or None (keep doing what you are doing)."""
+    def step(self, now, plan, search=None):
+        """One decision. plan(target) -> InspectionPose or None (the node's map search);
+        search() -> search.SearchPose or None (7b; None: no searching). Returns an Action, or
+        None (keep doing what you are doing)."""
         if self.state == MAPPING:
             if not self.open_targets:
                 return None
             action = self._next(now, plan)
             return action if action.kind == "goto" else None
-        if self.state != INSPECTING:
+        if self.state not in (INSPECTING, SEARCHING):
             return None
         cur = self.current
-        if cur is not None:
+        if cur is not None and cur.key[0] == "search":
+            if self.phase == "driving":
+                return None
+            if now - self.look_start < self.cfg.search_look_s:
+                return None
+            self.current, self.phase = None, None
+        elif cur is not None:
             if cur.status == "settled":
                 self._note(now, f"{cur.key[0]} #{cur.key[1]} settled")
                 self.current = None
@@ -127,7 +146,7 @@ class Mission:
                 if now - self.look_start < self.cfg.look_s:
                     return None
                 self._attempt_over(now, "still unconfirmed after the look")
-        return self._next(now, plan)
+        return self._next(now, plan, search)
 
     def _attempt_over(self, now, why):
         cur = self.current
@@ -139,7 +158,7 @@ class Mission:
             self._note(now, f"{cur.key[0]} #{cur.key[1]}: {why}, trying another view")
         self.current, self.phase = None, None
 
-    def _next(self, now, plan):
+    def _next(self, now, plan, search=None):
         best = None
         for t in self.open_targets:
             pose = plan(t)
@@ -162,8 +181,17 @@ class Mission:
         if not self.mapping_finished:
             self.state = MAPPING
             return Action("resume", why="no candidate near enough")
+        if search is not None and len(self.search_poses) < self.cfg.max_search_poses:
+            sp = search()
+            if sp is not None:
+                self.search_poses.append((sp.x, sp.y))
+                n = len(self.search_poses)
+                self.current = Target(key=("search", n), xy=(sp.x, sp.y))
+                self.phase, self.state = "driving", SEARCHING
+                return Action("goto", pose=sp, target=self.current,
+                              why=f"search #{n}: {sp.gain:.2f} m2 unseen, {sp.drive:.1f} m drive")
         self.state = RETURNING
-        return Action("return", why="nothing left to inspect")
+        return Action("return", why="nothing left to inspect or search")
 
     def _note(self, now, text):
         self.log.append((now, text))

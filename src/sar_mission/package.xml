@@ -11,6 +11,7 @@
   <license>Apache-2.0</license>
 
   <exec_depend>sar_exploration</exec_depend>
+  <exec_depend>sar_perception</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- scipy.ndimage (clusters, wall clearance), scipy.sparse.csgraph (driving distance) -->
   <exec_depend>python3-scipy</exec_depend>

@@ -1,6 +1,8 @@
 """Tests for sar_mission.mission: the decisions, with a fake planner."""
 from sar_mission.inspection import InspectionPose
-from sar_mission.mission import DONE, INSPECTING, MAPPING, RETURNING, Mission, MissionConfig
+from sar_mission.mission import (DONE, INSPECTING, MAPPING, RETURNING, SEARCHING, Mission,
+                                 MissionConfig)
+from sar_mission.search import SearchPose
 
 
 def red(i, xy, views=((0.0, 0.0),)):
@@ -123,3 +125,49 @@ def test_tried_poses_are_remembered():
     m.arrived(True, 1.0)
     m.step(2.5, planner())
     assert m.targets[("red", 1)].tried == [(1, 0), (1, 0)]   # each goto recorded
+
+
+def searcher(poses):
+    """search() -> the next pose of the list, then None."""
+    it = iter(poses)
+    return lambda: next(it, None)
+
+
+def test_search_after_inspections_then_return():
+    m = Mission(MissionConfig(search_look_s=1.0))
+    m.mapping_done()
+    search = searcher([SearchPose(1.0, 2.0, 0.5, 1.2, 3.0)])
+    a = m.step(0.0, planner(), search)
+    assert a.kind == "goto" and m.state == SEARCHING and a.target.key == ("search", 1)
+    assert m.step(1.0, planner(), search) is None          # driving
+    m.arrived(True, 2.0)
+    assert m.step(2.5, planner(), search) is None          # looking
+    a = m.step(3.5, planner(), search)
+    assert a.kind == "return" and m.search_poses == [(1.0, 2.0)]
+
+
+def test_candidate_found_while_searching_is_inspected_first():
+    m = Mission(MissionConfig(search_look_s=1.0))
+    m.mapping_done()
+    search = searcher([SearchPose(1.0, 2.0, 0.5, 1.2, 3.0), SearchPose(3.0, 2.0, 0.0, 1.0, 2.0)])
+    m.step(0.0, planner(), search)
+    m.arrived(True, 1.0)
+    m.update_targets([red(4, (1.5, 2.5))])                # seen from the search pose
+    a = m.step(2.5, planner(), search)
+    assert a.kind == "goto" and a.target.key == ("red", 4) and m.state == INSPECTING
+
+
+def test_unreachable_search_pose_moves_on():
+    m = Mission()
+    m.mapping_done()
+    search = searcher([SearchPose(1.0, 2.0, 0.5, 1.2, 3.0), SearchPose(3.0, 2.0, 0.0, 1.0, 2.0)])
+    m.step(0.0, planner(), search)
+    m.arrived(False, 1.0)
+    a = m.step(1.5, planner(), search)
+    assert a.kind == "goto" and a.target.key == ("search", 2)
+
+
+def test_no_search_function_returns_as_before():
+    m = Mission()
+    m.mapping_done()
+    assert m.step(0.0, planner()).kind == "return"

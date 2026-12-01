@@ -275,3 +275,13 @@ def test_lined_up_at_the_entry_passes_even_if_the_path_bends_after_the_gap():
     pose = (0.0, 0.0, 0.0)
     cmd, _ = follow(path, pose, seen_from(gap(0.32, x0=0.3, x1=0.4), pose))
     assert cmd.reason.startswith("gap: pass") and cmd.vx > 0 and abs(cmd.wz) < 0.05
+
+
+def test_needed_clearance_grows_with_speed_above_the_near_wall_speed():
+    from sar_navigation.follower import needed
+    far = 1.0                                               # nothing near: plain rule
+    assert needed(far, 0.10, 0.0, CFG) == pytest.approx(CFG.margin)
+    assert needed(far, 0.15, 0.0, CFG) == pytest.approx(CFG.margin)
+    assert needed(far, 0.5, 0.0, CFG) == pytest.approx(CFG.margin + 0.1 * 0.35)
+    # Already closer than needed (squeezed through a gap): don't get closer.
+    assert needed(0.015, 0.1, 0.0, CFG) == pytest.approx(0.013)

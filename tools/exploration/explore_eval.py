@@ -78,8 +78,9 @@ def clearance(gt, ref_img, ref_res, ref_origin, every=0.1):
 def world_obstacles(world_path, step=0.005):
     """Exact obstacle geometry of a maze world as points: (wall points, box points).
 
-    Walls: every model://plywood_panel (a 0.98 x 0.02 m panel) and model://wooden_joint
-    (a 0.01 m radius post) included by the world's maze model, as points along their centre
+    Walls: every model://plywood_panel or metal_plate (a 0.98 x 0.02 m panel, same pose
+    convention) and model://wooden_joint (a 0.01 m radius post) or metal_joint (0.02 m
+    square: taken as the same point) included by the world's maze model, as points along their centre
     line; their half thickness, 0.01 m, is subtracted from distances. Boxes: the outline of
     every cuadrado_* link (0.25 x 0.25 m). All in the world frame.
     """
@@ -107,12 +108,12 @@ def world_obstacles(world_path, step=0.005):
         for part in ET.parse(sdf).getroot().iter("include"):
             kind = (part.findtext("uri") or "").replace("model://", "")
             px, py, pyaw = compose(base, pose(part))
-            if kind == "plywood_panel":
+            if kind in ("plywood_panel", "metal_plate"):
                 # Collision box centred 0.5 m along the panel's -y, 0.98 long, 0.02 thick.
                 t = np.arange(0.01, 0.99 + 1e-9, step)
                 c, s_ = math.cos(pyaw), math.sin(pyaw)
                 walls.append(np.stack([px + s_ * t, py - c * t], 1))
-            elif kind == "wooden_joint":
+            elif kind in ("wooden_joint", "metal_joint"):
                 walls.append(np.array([[px, py]]))
     for link in world.iter("link"):
         if link.get("name", "").startswith("cuadrado_"):
