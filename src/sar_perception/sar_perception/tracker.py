@@ -39,6 +39,10 @@ class TrackerConfig:
     min_viewpoints: int = 2
     viewpoint_spacing: float = 0.30   # m between camera positions counted as different views
     max_spread: float = 0.15          # m, median distance of detections to the position
+    # Detections kept per candidate (the oldest dropped), 0 = all. The LiDAR proposals get a
+    # box from every scan: with all kept, each update re-took medians over thousands of
+    # points for every proposal (perception at 86 % CPU). A box doesn't move.
+    max_points: int = 0
 
 
 @dataclass
@@ -143,6 +147,8 @@ class Tracker:
             what = "joined"
         best.points.append((float(xy[0]), float(xy[1])))
         best.stamps.append(stamp)
+        if cfg.max_points and len(best.points) > cfg.max_points:
+            del best.points[:-cfg.max_points], best.stamps[:-cfg.max_points]
         best.add_viewpoint(camera_xy, cfg.viewpoint_spacing)
         self._merge(best)
         self._check_map(best)

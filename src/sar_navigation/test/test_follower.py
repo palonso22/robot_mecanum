@@ -225,3 +225,53 @@ def test_slows_down_near_a_wall():
     cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
     assert math.hypot(cmd.vx, cmd.vy) <= CFG.near_max_speed + 1e-9
     assert abs(cmd.wz) <= CFG.near_max_turn + 1e-9
+
+
+def test_slides_along_a_wall_corner_instead_of_blocking():
+    # Recorded live (maze_2): stopped 2-3 cm from a wall corner, every move toward the carrot
+    # coming closer than the margin. A translation fanned out from the carrot direction
+    # (sliding along the wall) keeps it and gets on.
+    pts = np.concatenate([wall(-0.5, 0.135, 0.3, 0.135),           # wall 2.5 cm to the left
+                          wall(0.3, 0.135, 0.3, 0.6)])              # ... turning away ahead
+    path = np.array([[0.0, 0.0], [0.15, 0.08], [0.3, 0.16], [0.45, 0.24], [0.6, 0.32]])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
+    assert not cmd.blocked
+
+
+def test_no_room_to_turn_means_no_turning():
+    # Walls 3 cm from both sides: the corners would hit them turning; the wish wants to turn
+    # (path heading 30 deg off) but the command only translates.
+    pts = np.concatenate([wall(-1, 0.14, 1, 0.14), wall(-1, -0.14, 1, -0.14)])
+    path = np.array([[0.0, 0.0], [0.4, 0.0], [0.8, 0.23], [1.2, 0.46]])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
+    assert not cmd.blocked and cmd.wz == 0.0
+
+
+def test_tight_heading_uses_the_axis_backwards():
+    # The path runs backwards (behind the robot) in a tight passage: the robot drives
+    # backwards along it instead of turning round 180 deg.
+    pts = np.concatenate([wall(-1, 0.17, 1, 0.17), wall(-1, -0.17, 1, -0.17)])
+    path = np.array([[0.0, 0.0], [-0.3, 0.0], [-0.6, 0.0], [-0.9, 0.0]])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
+    assert not cmd.blocked and cmd.vx < 0 and abs(cmd.wz) < 0.05
+
+
+def test_full_speed_in_the_open_capped_near_walls():
+    path = np.array([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), np.array([[5.0, 5.0]]))
+    assert math.hypot(cmd.vx, cmd.vy) == pytest.approx(0.5, abs=0.01)
+    # Walls 0.25 m to each side: room to turn, but under tight_turn_room.
+    pts = np.concatenate([wall(-1, 0.25, 3, 0.25), wall(-1, -0.25, 3, -0.25)])
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts)
+    assert not cmd.blocked and math.hypot(cmd.vx, cmd.vy) <= 0.25 + 1e-9
+
+
+def test_lined_up_at_the_entry_passes_even_if_the_path_bends_after_the_gap():
+    # Recorded on maze_1: lined up with a gap at its entry point while the path, past the
+    # gap, bends away. Gap mode used to hand back there; the normal candidates turned toward
+    # the bend, gap mode turned back, for 30 s. Lined up means pass.
+    path = np.array([[0.0, 0.0], [0.35, 0.0], [0.6, 0.0], [0.8, -0.2], [1.0, -0.5],
+                     [1.1, -0.9]])
+    pose = (0.0, 0.0, 0.0)
+    cmd, _ = follow(path, pose, seen_from(gap(0.32, x0=0.3, x1=0.4), pose))
+    assert cmd.reason.startswith("gap: pass") and cmd.vx > 0 and abs(cmd.wz) < 0.05

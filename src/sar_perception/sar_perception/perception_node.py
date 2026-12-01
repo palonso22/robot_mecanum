@@ -10,7 +10,8 @@ Inputs:
   of sim time;
 - `/scan`: box-shaped clusters (lidar_boxes.find_boxes), placed in `map` with TF at the
   scan's timestamp (queued like the frames);
-- `/map` (latest), only with `fusion:=false`, for the tracker's map check (gate 5).
+- `/map` (latest): with fusion, to tell free-standing boxes from wall ends among the
+  proposals; with `fusion:=false`, for the tracker's map check (gate 5).
 
 Per frame: `detector.detect()` (gates 1-4); with `fusion` (default), each accepted blob is
 paired with a LiDAR box of the scan nearest in time (fusion.pair) and placed at the box's
@@ -21,11 +22,18 @@ visible LiDAR boxes also go to a third tracker, **proposals**: boxes of unknown 
 Outputs:
 - `/sar/candidates`, `/sar/victims` (geometry_msgs/PoseArray, map frame; victims latched,
   i.e. transient local, so a late subscriber still gets them);
+- `/sar/to_inspect` (std_msgs/String, JSON, latched): what the mission (Stage 7) should go
+  and look at, as a list of {kind, id, xy, viewpoints (camera positions it was seen from),
+  detections}: every unconfirmed red candidate (kind "red") and every undecided proposal
+  (kind "box");
 - `/sar/markers` (visualization_msgs/MarkerArray), to see what the method is doing:
   confirmed victims (red cylinders), confirmed **non-victims** (blue cubes: boxes of the
   right size that aren't red, found with the same geometry gates and tracked the same way,
-  for display only), confirmed **proposals** away from any coloured candidate (grey cubes:
-  "the LiDAR sees a box, the camera hasn't seen its colour"), unconfirmed candidates of either (small spheres, orange / light blue;
+  for display only), LiDAR **proposals** (boxes of any colour; fusion.look_at votes on
+  them: enough clear views with no red make one a non-victim (blue cube "NOT A VICTIM"),
+  whatever its colour, as in the jar_challenge; views of something taller than a box mark a
+  wall end, not shown, and so does the map (fusion.free_standing: a box is a small blob of
+  occupied cells, a wall end the tip of a long one); still undecided: grey cubes "box?"), unconfirmed candidates of either (small spheres, orange / light blue;
   grey while the map has nothing solid there yet), and every single detection where it was
   placed (dots: orange red, light blue other colour), each labelled with detections and
   viewpoints;
@@ -36,6 +44,8 @@ Outputs:
 - the log: every new victim, and a summary every `summary_period_s`.
 """
 import collections
+import dataclasses
+import json
 
 import cv2
 import message_filters
@@ -48,13 +58,14 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from sar_perception.detector import (DetectorConfig, Intrinsics, colour_name, detect,
-                                     other_colour_blobs, other_mask)
-from sar_perception.fusion import FusionConfig, nearest_scan, pair
+                                     other_colour_blobs, other_mask, red_mask)
+from sar_perception.fusion import (FusionConfig, StandConfig, free_standing, look_at,
+                                   nearest_scan, pair)
 from sar_perception.fusion import to_map as boxes_to_map
 from sar_perception.lidar_boxes import BoxConfig, find_boxes
 from sar_perception.tracker import Tracker, TrackerConfig
@@ -98,10 +109,23 @@ class PerceptionNode(Node):
             for n in BoxConfig.__dataclass_fields__})
         self.tracker = Tracker(self.trk_cfg)
         # Proposals: whole LiDAR boxes, whatever their colour (fusion only).
-        self.proposals = Tracker(self.trk_cfg)
+        self.proposals = Tracker(dataclasses.replace(self.trk_cfg, max_points=p(
+            "proposal_max_points", 100)))
         self.scans = collections.deque(maxlen=30)          # (stamp, [MapBox]) in map
         self.pending_scans = collections.deque(maxlen=20)
         self.no_lidar = 0
+        # Camera votes on proposals: id -> {"red", "not red", "wall"} counts; a verdict once
+        # `votes_not_red` "not red" (non-victim) or `votes_wall` "wall" votes (wall end).
+        self.votes = {}
+        self.votes_not_red = p("votes_not_red", 4)
+        self.votes_wall = p("votes_wall", 3)
+        self.verdicts = {}                                  # proposal id -> verdict logged
+        # Proposal id -> fusion.free_standing on the latest map: True (a box), False (the
+        # tip of a wall: not a proposal), None (not in the map yet: not inspected yet).
+        self.standing = {}
+        self.stand_cfg = StandConfig(**{
+            n: p(f"stand.{n}", getattr(StandConfig, n))
+            for n in StandConfig.__dataclass_fields__})
         # Non-victims: boxes of the right size and shape that aren't red (the blue false
         # victims), found with the same geometry gates and tracked the same way, so RViz can
         # show what the robot saw and ignored. Not used for any decision.
@@ -131,6 +155,7 @@ class PerceptionNode(Node):
 
         self.cand_pub = self.create_publisher(PoseArray, "/sar/candidates", 10)
         self.victim_pub = self.create_publisher(PoseArray, "/sar/victims", map_qos)
+        self.inspect_pub = self.create_publisher(String, "/sar/to_inspect", map_qos)
         self.marker_pub = self.create_publisher(MarkerArray, "/sar/markers", 10)
         self.debug_pub = self.create_publisher(Image, "/sar/debug_image", 10)
         self.create_timer(0.05, self.process_pending)
@@ -146,11 +171,16 @@ class PerceptionNode(Node):
             self.intrinsics = Intrinsics.from_k(msg.k)
 
     def on_map(self, msg):
-        if self.fusion:
-            return                         # the LiDAR pairing replaces the map check
         info = msg.info
         data = np.asarray(msg.data, dtype=np.int16).reshape(info.height, info.width)
         self.grid = (data, info.resolution, (info.origin.position.x, info.origin.position.y))
+        if self.fusion:
+            # The LiDAR pairing replaces the tracker's map check; the map tells proposals
+            # (box-shaped LiDAR clusters) that stand free from the tips of walls.
+            for c in self.proposals.candidates:
+                self.standing[c.id] = free_standing(self.grid, c.position, self.stand_cfg)
+            self.publish(msg.header.stamp)
+            return
         # Gate 5 again on the new map: a box drawn into it now confirms its candidate.
         for c in self.tracker.update_map(self.grid):
             x, y = c.position
@@ -270,10 +300,71 @@ class PerceptionNode(Node):
                 x, y = c.position
                 self.get_logger().info(
                     f"not a victim: {self.other_colour[c.id]} box #{c.id} at ({x:.2f}, {y:.2f})")
+        if self.fusion:
+            changed |= self.vote(bgr, depth, optical_from_map)
         if changed:
             self.publish(color_msg.header.stamp)
         if self.debug_pub.get_subscription_count():
             self.publish_debug(bgr, blobs, color_msg.header)
+
+    def vote(self, bgr, depth, optical_from_map):
+        """The camera's vote on every proposal it has a clear view of in this frame
+        (fusion.look_at). True if a proposal got its verdict."""
+        red = None
+        new = False
+        for c in self.proposals.candidates:
+            if len(c.points) < self.trk_cfg.min_detections:
+                continue
+            if red is None:
+                red = red_mask(bgr, self.det_cfg)
+            v = look_at(c.position, optical_from_map, self.intrinsics, depth, red, self.fus_cfg)
+            if v is None:
+                continue
+            self.votes.setdefault(c.id, {"red": 0, "not red": 0, "wall": 0})[v] += 1
+            state = self.proposal_state(c)
+            if state in ("not a victim", "wall") and self.verdicts.get(c.id) != state:
+                self.verdicts[c.id] = state
+                new = True
+                x, y = c.position
+                vt = self.votes[c.id]
+                self.get_logger().info(
+                    f"not a victim: box #{c.id} at ({x:.2f}, {y:.2f}), "
+                    f"{self.proposal_colour(c)}, {vt['not red']} clear views with no red"
+                    if state == "not a victim" else
+                    f"box? #{c.id} at ({x:.2f}, {y:.2f}) is a wall end: taller than a box in "
+                    f"{vt['wall']} views")
+        return new
+
+    def proposal_state(self, c):
+        """"red" (a red candidate there: the red tracker decides), "wall" (the camera saw
+        it taller than a box), "not a victim" (enough clear views with no red), "wall end"
+        (in the map, the tip of a wall), "unmapped" (not in the map yet), or "undecided"
+        (a free-standing box nobody has decided: to inspect)."""
+        r2 = self.trk_cfg.assoc_radius ** 2
+        x, y = c.position
+        if any((x - a) ** 2 + (y - b) ** 2 <= r2
+               for a, b in (r.position for r in self.tracker.candidates)):
+            return "red"
+        vt = self.votes.get(c.id, {"red": 0, "not red": 0, "wall": 0})
+        if vt["wall"] >= self.votes_wall and vt["wall"] > vt["not red"]:
+            return "wall"
+        if vt["not red"] >= self.votes_not_red:
+            return "not a victim"
+        standing = self.standing.get(c.id)
+        if standing is False:
+            return "wall end"
+        if standing is None:
+            return "unmapped"
+        return "undecided"
+
+    def proposal_colour(self, c):
+        """Colour name from a box of another colour the camera found there, else "not red"."""
+        r2 = self.trk_cfg.assoc_radius ** 2
+        x, y = c.position
+        for o in self.others.candidates:
+            if (x - o.position[0]) ** 2 + (y - o.position[1]) ** 2 <= r2:
+                return self.other_colour.get(o.id, "not red")
+        return "not red"
 
     def place(self, blob, map_from_optical, optical_from_map, scan, count=True):
         """Map position of an accepted blob: its LiDAR box's centre (fusion; None if no box
@@ -303,6 +394,14 @@ class PerceptionNode(Node):
             return msg
         self.cand_pub.publish(poses([c for c in self.tracker.candidates if not c.confirmed]))
         self.victim_pub.publish(poses(self.tracker.victims))
+        self.inspect_pub.publish(String(data=json.dumps([
+            {"kind": "red", "id": c.id, "xy": [round(v, 3) for v in c.position],
+             "viewpoints": [[round(v, 3) for v in vp] for vp in c.viewpoints],
+             "detections": len(c.points)}
+            for c in self.tracker.candidates if not c.confirmed]
+            + [{"kind": "box", "id": c.id, "xy": [round(v, 3) for v in c.position],
+                "viewpoints": [], "detections": len(c.points)}
+               for c in self.proposals.victims if self.proposal_state(c) == "undecided"])))
         out = MarkerArray()
         out.markers.append(Marker(action=Marker.DELETEALL))
         # Every single detection where it was placed: orange = red box, light blue = a box of
@@ -321,8 +420,14 @@ class PerceptionNode(Node):
         for victim, tracker in ((True, self.tracker), (False, self.others)):
             for c in tracker.candidates:
                 out.markers += self.candidate_markers(c, victim, stamp)
-        for c in self.open_proposals():
-            out.markers += self.proposal_markers(c, stamp)
+        shown = [o.position for o in self.others.victims]
+        r2 = self.trk_cfg.assoc_radius ** 2
+        for c in self.proposals.victims:
+            state = self.proposal_state(c)
+            x, y = c.position
+            if state == "undecided" or (state == "not a victim" and all(
+                    (x - a) ** 2 + (y - b) ** 2 > r2 for a, b in shown)):
+                out.markers += self.proposal_markers(c, state, stamp)
         self.marker_pub.publish(out)
 
     def candidate_markers(self, c, victim, stamp):
@@ -366,32 +471,31 @@ class PerceptionNode(Node):
         label.text = f"{name}  {len(c.points)} det, {len(c.viewpoints)} views"
         return [m, label]
 
-    def open_proposals(self):
-        """Confirmed LiDAR boxes with no coloured candidate (red or not) near them."""
-        coloured = [c.position for c in self.tracker.candidates + self.others.candidates]
-        r = self.trk_cfg.assoc_radius
-        return [c for c in self.proposals.victims
-                if all((c.position[0] - x) ** 2 + (c.position[1] - y) ** 2 > r * r
-                       for x, y in coloured)]
-
-    def proposal_markers(self, c, stamp):
+    def proposal_markers(self, c, state, stamp):
+        """Undecided: grey cube "box?". Non-victim by votes: blue cube "NOT A VICTIM"."""
         x, y = c.position
-        m = Marker(ns="box, colour unknown", id=20000 + c.id, type=Marker.CUBE,
-                   action=Marker.ADD)
+        undecided = state == "undecided"
+        ns = "box, undecided" if undecided else "not a victim (votes)"
+        m = Marker(ns=ns, id=20000 + c.id, type=Marker.CUBE, action=Marker.ADD)
         m.header.frame_id, m.header.stamp = self.map_frame, stamp
         m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, 0.15
         m.pose.orientation.w = 1.0
-        m.scale.x = m.scale.y = 0.25
-        m.scale.z = 0.3
-        m.color = ColorRGBA(r=0.55, g=0.55, b=0.55, a=0.6)
-        label = Marker(ns="box, colour unknown label", id=20000 + c.id,
+        m.scale.x = m.scale.y = 0.25 if undecided else 0.3
+        m.scale.z = 0.3 if undecided else 0.4
+        m.pose.position.z = 0.15 if undecided else 0.2
+        m.color = (ColorRGBA(r=0.55, g=0.55, b=0.55, a=0.6) if undecided
+                   else ColorRGBA(r=0.1, g=0.3, b=1.0, a=0.85))
+        label = Marker(ns=ns + " label", id=20000 + c.id,
                        type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
         label.header = m.header
         label.pose.position.x, label.pose.position.y, label.pose.position.z = x, y, 0.45
         label.pose.orientation.w = 1.0
         label.scale.z = 0.1
         label.color = ColorRGBA(r=0.85, g=0.85, b=0.85, a=1.0)
-        label.text = f"box? #{c.id} (LiDAR, {len(c.viewpoints)} views)"
+        vt = self.votes.get(c.id, {"red": 0, "not red": 0, "wall": 0})
+        label.text = (f"box? #{c.id} (LiDAR; camera votes: {vt['not red']} not red, "
+                      f"{vt['wall']} wall)" if undecided else
+                      f"NOT A VICTIM ({self.proposal_colour(c)})  {vt['not red']} views, no red")
         return [m, label]
 
     def publish_debug(self, bgr, blobs, header):
@@ -412,14 +516,21 @@ class PerceptionNode(Node):
         msg.header = header
         self.debug_pub.publish(msg)
 
+    def proposal_counts(self):
+        out = {"undecided": 0, "not a victim": 0, "wall": 0, "wall end": 0, "unmapped": 0,
+               "red": 0}
+        for c in self.proposals.victims:
+            out[self.proposal_state(c)] += 1
+        return out
+
     def log_summary(self):
         self.get_logger().info(
             f"{self.frames} frames, {self.accepted} detections, "
             f"{len(self.tracker.floating)} floating candidates, "
             f"{len(self.tracker.candidates)} candidates, {len(self.tracker.victims)} victims, "
             f"{len(self.others.victims)} non-victim boxes"
-            + (f", {self.no_lidar} red blobs with no LiDAR box, "
-               f"{len(self.open_proposals())} LiDAR boxes of unknown colour"
+            + (f", {self.no_lidar} red blobs with no LiDAR box, proposals: "
+               + ", ".join(f"{n} {k}" for k, n in self.proposal_counts().items())
                if self.fusion else "")
             + (f", {self.no_tf} frames without TF" if self.no_tf else ""))
 

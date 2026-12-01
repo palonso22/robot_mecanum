@@ -4,7 +4,7 @@
         [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
         [slam:=true rviz_config:=stage2.rviz] [nav:=true] [controller:=ours] [explore:=true]
-        [perception:=true]
+        [perception:=true] [mission:=true]
         [rgbd_camera:=false] [camera_rate:=10]
 
 - Simulator: jar_bringup/sim.launch.py (render-engine handling), with its own RViz off.
@@ -22,6 +22,9 @@
   perception_node); needs slam:=true and rgbd_camera:=true (camera_rate:=10 is enough).
 - explore:=true: also starts the explorer (sar_exploration explorer_node), which drives to
   frontiers until the map is complete and then returns to the start; needs nav:=true.
+- mission:=true: the mission (sar_mission mission_node) instead of the explorer: explores
+  the same way, then inspects the candidates perception lists on /sar/to_inspect, then
+  returns; needs nav:=true and perception:=true.
 - path_publisher: builds those two paths from TF.
 - teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
 - record:=true: records the run with `record_run` into ./bags/<date>_<run_name>/
@@ -47,7 +50,7 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception")}
+        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception", "mission")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
     rviz_config = arg["rviz_config"]
@@ -99,7 +102,14 @@ def _launch(context):
             PythonLaunchDescriptionSource(os.path.join(sar, "launch", "nav.launch.py")),
             launch_arguments={"controller": arg["controller"]}.items()))
 
-    if _is_true(arg["explore"]):
+    if _is_true(arg["mission"]):
+        actions.append(Node(
+            package="sar_mission",
+            executable="mission_node",
+            output="screen",
+            parameters=[{"use_sim_time": True}],
+        ))
+    elif _is_true(arg["explore"]):
         actions.append(Node(
             package="sar_exploration",
             executable="explorer_node",
@@ -175,5 +185,8 @@ def generate_launch_description():
                               description="Also start the victim detector + tracker"),
         DeclareLaunchArgument("explore", default_value="false",
                               description="Also start the frontier explorer (needs nav)"),
+        DeclareLaunchArgument("mission", default_value="false",
+                              description="The mission instead of the explorer (needs nav, "
+                                          "perception)"),
         OpaqueFunction(function=_launch),
     ])

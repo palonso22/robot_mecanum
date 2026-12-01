@@ -65,8 +65,8 @@ def _color(r, g, b, a=1.0):
 
 
 class ExplorerNode(Node):
-    def __init__(self):
-        super().__init__("explorer")
+    def __init__(self, name="explorer"):
+        super().__init__(name)
         p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
         self.map_frame = p("map_frame", "map")
         self.base_frame = p("base_frame", "base_footprint")
@@ -206,7 +206,7 @@ class ExplorerNode(Node):
             self.state = RETURNING
             self.get_logger().info(f"Returning to start ({self.start_pose[0]:.2f}, "
                                    f"{self.start_pose[1]:.2f})")
-            self.send_pose(self.start_pose[:2], self.start_pose[2])
+            self.send_pose(self.start_pose[:2])
         else:
             self.state = DONE
 
@@ -217,20 +217,24 @@ class ExplorerNode(Node):
     # --- Nav2 -----------------------------------------------------------------------------
 
     def send(self, frontier):
-        pose = self.robot_pose()
-        yaw = math.atan2(frontier.goal[1] - pose[1], frontier.goal[0] - pose[0])
         self.get_logger().info(
             f"Goal ({frontier.goal[0]:.2f}, {frontier.goal[1]:.2f}): frontier "
             f"{frontier.size:.2f} m wide, {frontier.distance:.2f} m away")
-        self.send_pose(frontier.goal, yaw)
+        self.send_pose(frontier.goal)                    # no heading: no turn at the end
 
-    def send_pose(self, xy, yaw):
+    def send_pose(self, xy, yaw=None):
+        """Drive to xy. yaw: the heading to end with, or None (no orientation in the goal:
+        the navigator doesn't turn there; at a frontier or home a turn is just a risk near
+        wall corners)."""
         msg = NavigateToPose.Goal()
         msg.pose = PoseStamped()
         msg.pose.header.frame_id = self.map_frame        # stamp 0: latest transform
         msg.pose.pose.position.x, msg.pose.pose.position.y = float(xy[0]), float(xy[1])
-        msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
-        msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
+        if yaw is not None:
+            msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
+            msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
+        else:                                             # all zeros: "no heading"
+            msg.pose.pose.orientation.w = 0.0
         self.goal_seq += 1
         seq = self.goal_seq
         self.goal = tuple(xy)

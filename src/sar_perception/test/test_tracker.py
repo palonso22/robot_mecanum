@@ -114,3 +114,10 @@ def test_candidates_from_two_sides_merge():
     assert len(tr.candidates) == 2
     feed(tr, (1.2, 0.0), (1.0, 1.0), 6, t0=9.0)
     assert len(tr.candidates) == 1 and tr.candidates[0].confirmed
+
+
+def test_max_points_keeps_the_latest():
+    tr = Tracker(TrackerConfig(max_points=10))
+    feed(tr, (1.0, 0.0), (0.0, 0.0), 30)
+    (c,) = tr.candidates
+    assert len(c.points) == 10 and len(c.stamps) == 10 and c.stamps[0] == pytest.approx(2.0)

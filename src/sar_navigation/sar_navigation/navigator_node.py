@@ -10,7 +10,12 @@ Per goal:
 - every cycle: robot pose from TF (map -> base_footprint), the latest /scan as points in the
   robot frame (laser mount from TF), `follower.follow()` -> /cmd_vel, with a limit on how
   fast the command may change;
-- **succeeds** within `goal_tolerance` of the goal;
+- within `goal_tolerance` of the goal, **turns in place** to the goal's heading (within
+  `yaw_tolerance`; every turn command checked against the LiDAR like the rest), then
+  **succeeds**. Turning blocked for `blocked_patience_s`, or longer than `turn_timeout_s`:
+  it succeeds anyway (the position is reached) and says so. A goal with no orientation (all
+  zeros) skips the turn. The mission needs this: an inspection pose is only useful facing
+  the candidate;
 - **recovery**: blocked (no safe command) for `blocked_patience_s`, less than
   `progress_distance` moved in `progress_timeout_s`, or no path from the planner (after a
   tight squeeze the robot's centre can be "in lethal space" in the global costmap, whose
@@ -23,6 +28,7 @@ Publishes /nav/markers: the carrot (orange), the footprint where the chosen comm
 robot after `horizon` s (green; red when blocked), and in gap mode the measured gap (yellow:
 the line between its two side points and its axis).
 """
+import collections
 import math
 import threading
 import time
@@ -59,6 +65,9 @@ class NavigatorNode(Node):
         self.rate_hz = p("rate_hz", 10.0)
         self.replan_period = p("replan_period_s", 1.0)
         self.goal_tolerance = p("goal_tolerance", 0.15)
+        self.yaw_tolerance = p("yaw_tolerance", 0.17)       # rad, ~10 deg
+        self.turn_timeout = p("turn_timeout_s", 15.0)
+        self.final_turn_speed = p("final_turn_speed", 0.6)  # rad/s, at most
         self.blocked_patience = p("blocked_patience_s", 1.0)
         self.progress_distance = p("progress_distance", 0.2)
         self.progress_timeout = p("progress_timeout_s", 15.0)
@@ -129,7 +138,15 @@ class NavigatorNode(Node):
     def execute(self, handle):
         goal = handle.request.pose
         gx, gy = goal.pose.position.x, goal.pose.position.y
+        q = goal.pose.orientation
+        gyaw = None if (q.x, q.y, q.z, q.w) == (0.0, 0.0, 0.0, 0.0) else _yaw(q)
+        if gyaw is None:
+            # The planner gets a valid (identity) orientation: a zero quaternion is none.
+            goal = PoseStamped(header=goal.header, pose=goal.pose)
+            goal.pose.orientation.w = 1.0
         self.get_logger().info(f"Goal ({gx:.2f}, {gy:.2f})")
+        turning = None                                      # time the final turn started
+        recent = collections.deque(maxlen=int(5 * self.rate_hz))  # last 5 s of choices
         state = {"path": None, "pending": False, "failed": False, "asked": -math.inf}
         index = 0
         cmd_prev = (0.0, 0.0, 0.0)
@@ -191,10 +208,38 @@ class NavigatorNode(Node):
             if state.pop("new", False):
                 index = 0
 
-            if math.hypot(gx - pose[0], gy - pose[1]) <= self.goal_tolerance:
-                return finish("succeed", "reached")
+            if turning is not None or math.hypot(gx - pose[0], gy - pose[1]) \
+                    <= self.goal_tolerance:
+                # At the goal: turn in place to its heading (once there, stay in this phase:
+                # turning may shift the centre a little past the tolerance).
+                if gyaw is None:
+                    return finish("succeed", "reached")
+                err = math.atan2(math.sin(gyaw - pose[2]), math.cos(gyaw - pose[2]))
+                if abs(err) <= self.yaw_tolerance:
+                    return finish("succeed", "reached" + (", turned to its heading"
+                                                          if turning is not None else ""))
+                if turning is None:
+                    turning, blocked_since = t, None
+                if t - turning > self.turn_timeout:
+                    return finish("succeed", f"reached, but not turned to its heading "
+                                             f"({math.degrees(err):.0f} deg off) in "
+                                             f"{self.turn_timeout:.0f} s")
+                wz = math.copysign(min(self.final_turn_speed, max(0.2, 1.5 * abs(err))), err)
+                smoothed = self.smooth((0.0, 0.0, wz), cmd_prev, period)
+                if not is_safe(self.points, *smoothed, self.cfg):
+                    smoothed = (0.0, 0.0, 0.0)
+                    blocked_since = blocked_since or t
+                    if t - blocked_since > self.blocked_patience:
+                        return finish("succeed", f"reached, but turning to its heading is "
+                                                 f"blocked ({math.degrees(err):.0f} deg off)")
+                else:
+                    blocked_since = None
+                cmd_prev = smoothed
+                self.publish_cmd(*cmd_prev)
+                continue
 
             cmd, index = follow(state["path"], pose, self.points, self.cfg, index)
+            recent.append(cmd.reason.split(" (")[0] if not cmd.blocked else "blocked")
             self.publish_markers(cmd, pose)
             if math.hypot(pose[0] - progress[1][0], pose[1] - progress[1][1]) \
                     >= self.progress_distance:
@@ -218,6 +263,10 @@ class NavigatorNode(Node):
                 blocked_since = blocked_at = None
             if stuck or (blocked_since and t - blocked_since > self.blocked_patience):
                 why = "no progress" if stuck else "blocked"
+                tried = collections.Counter(recent).most_common(6)
+                self.get_logger().warn(
+                    f"{why} at ({pose[0]:.2f}, {pose[1]:.2f}, {math.degrees(pose[2]):.0f} deg); "
+                    "last 5 s: " + ", ".join(f"{r} x{n}" for r, n in tried))
                 if recoveries >= 1:
                     return finish("abort", f"{why} again after backing off")
                 recoveries += 1

@@ -27,7 +27,26 @@ Every cycle, `follow()`:
    footprint (plus `margin`) must not contain a LiDAR point. If the robot is already closer
    than `margin` to something (it squeezed through a gap), a candidate is still fine as long
    as it never gets closer than it is now;
-5. the **first candidate that passes** is the command; none = blocked.
+5. the **first candidate that passes** is the command;
+6. **holonomic fan** (none passed): translations without turning, fanned out from the carrot
+   direction in `fan_step` steps up to `fan_max` either side (sliding along a wall, edging
+   diagonally back from a corner), nearest the wish first, at 60 % and 30 % speed. In the
+   recorded runs the robot stopped 2-3 cm from a wall corner with every listed move passing
+   closer than the margin, while a slide parallel to the wall was free. None passes: blocked.
+
+**Turning near walls** (ideas from the jar_challenge's narrow-passage manoeuvre):
+
+- *no room to turn* (the nearest point closer to the robot's centre than its corners reach
+  when turning, plus `margin`): the wish doesn't turn, the robot only translates; turning
+  with corners 2 cm from a wall corner is how it got stuck;
+- *tight* (less than `tight_turn_room` of room): the heading lines up with the path's
+  **axis, front or back**, whichever is nearer (the footprint is symmetric and a mecanum
+  robot drives backwards as well), so it never turns more than 90 degrees there; and a
+  candidate that turns must leave the robot **able to go on**: from where the turn ends, a
+  `continue_check` m translation toward the carrot must keep the margin. A turn that hits
+  nothing can still leave the robot diagonal in a gap with no way out (the jar_challenge's
+  note: a 0.43 m box-wall gap, a free turn, then 0.39 m across and stuck). Turn outside the
+  gap, not inside. Away from walls the robot faces where it goes (the camera looks ahead).
 
 **Gap mode** (narrow passages, measured from the LiDAR): `find_gap()` walks the path from
 just behind the robot to `gap_lookahead` ahead and, at each point, takes the nearest LiDAR
@@ -35,10 +54,11 @@ point on each side within a thin band across the path. The narrowest such pair i
 its width is their distance, its centre their midpoint, its axis the direction through
 it (perpendicular to the line joining them). Below `gap_width`, instead of the carrot:
 
-- *approach*: go to an entry point `gap_entry` before the centre, on the axis, turning to
-  face along the axis on the way (there is room to turn before the gap, not inside it);
-- *pass*: once lined up (within `gap_align`), drive along the axis at `gap_speed` and use
-  sideways speed to stay on the centre line, heading held on the axis;
+- *approach* (not lined up): go to an entry point `gap_entry` before the centre, on the
+  axis, turning to face along the axis on the way (there is room to turn before the gap, not
+  inside it);
+- *pass* (lined up, within `gap_align`, wherever it is before the gap): drive along the axis
+  at `gap_speed` and use sideways speed to stay on the centre line, heading held on the axis;
 - the gap is left behind once the robot's centre is `gap_exit` past it.
 
 The footprint check stays the last guard: a gap command that fails it falls back to the
@@ -63,7 +83,7 @@ class FollowerConfig:
     margin: float = 0.02
     lookahead: float = 0.4            # m along the path
     close_lookaheads: tuple = (0.2, 0.1)   # m; nearer carrots tried when the wish is blocked
-    max_speed: float = 0.25           # m/s, translation (any direction)
+    max_speed: float = 0.5            # m/s, translation (any direction), in the open
     min_speed: float = 0.05           # m/s, slowest useful translation
     approach_dist: float = 0.4        # m from the goal where the speed starts to drop
     max_turn: float = 1.0             # rad/s
@@ -98,6 +118,18 @@ class FollowerConfig:
     gap_align: float = 0.15           # rad (~9 deg) lined up enough to pass
     gap_speed: float = 0.15           # m/s through the gap
     gap_center_gain: float = 2.0      # 1/s, sideways speed per m off the centre line
+    # Holonomic fan (when every candidate is blocked)
+    fan_step: float = 0.26            # rad (15 deg)
+    # rad either side of the carrot direction (105 deg). Not all the way round as in the
+    # jar_challenge: backing straight out of a dead end made the follower dither (back, then
+    # forward again) until the progress timeout; backing out is the navigator's recovery.
+    fan_max: float = 1.83
+    # Turning near walls
+    tight_turn_room: float = 0.10     # m of room to turn; less: axis heading, turn check
+    # ... and at most this speed: the narrow-gap behaviour was tuned at 0.25 m/s, and the
+    # scan is up to ~0.1 s old when used (5 cm at 0.5 m/s, more than the margin).
+    tight_max_speed: float = 0.25
+    continue_check: float = 0.15      # m translated toward the carrot after a turn
 
 
 @dataclass
@@ -222,6 +254,52 @@ def candidates(dir_robot, speed, wz, heading_error, cfg, close_dirs=()):
     return out
 
 
+def fan(dir_robot, speed, cfg):
+    """Translations without turning, fanned out from `dir_robot`, nearest first."""
+    out = []
+    base = math.atan2(dir_robot[1], dir_robot[0])
+    n = int(round(cfg.fan_max / cfg.fan_step))
+    for k in range(1, n + 1):
+        for side in (1, -1):
+            a = base + side * k * cfg.fan_step
+            for scale in (0.6, 0.3):
+                v = max(speed * scale, cfg.min_speed)
+                out.append((v * math.cos(a), v * math.sin(a), 0.0,
+                            f"fan {side * math.degrees(k * cfg.fan_step):+.0f} deg "
+                            f"{int(100 * scale)} %"))
+    return out
+
+
+def can_go_on(points, vx, vy, wz, direction, cfg, need, heading_error=0.0):
+    """Whether, after the turn of (vx, vy, wz), the robot can still translate
+    `continue_check` m toward `direction` (unit vector in the current robot frame) keeping
+    `need`. A turn toward the target heading is judged where it ends, lined up (halfway
+    through, the robot is diagonal and can't go anywhere, which is why it is turning);
+    any other turn, after the horizon."""
+    if abs(wz) < 1e-6:
+        return True
+    th = wz * cfg.horizon
+    if heading_error * wz > 0 and abs(heading_error) > abs(th):
+        th = heading_error                                  # judged once lined up
+    x, y = vx * cfg.horizon, vy * cfg.horizon           # small-angle end point (enough here)
+    steps = max(int(round(cfg.continue_check / 0.03)), 1)
+    for k in range(1, steps + 1):
+        d = cfg.continue_check * k / steps
+        pose = (x + direction[0] * d, y + direction[1] * d, th)
+        if footprint_clearance(points, cfg, pose) < need:
+            return False
+    return True
+
+
+def turn_room(points, cfg):
+    """m between the circle the footprint's corners sweep when turning on the spot (plus
+    `margin`) and the nearest point; negative: no room to turn."""
+    if len(points) == 0:
+        return math.inf
+    reach = math.hypot(cfg.length / 2, cfg.width / 2) + cfg.margin
+    return float(np.hypot(points[:, 0], points[:, 1]).min() - reach)
+
+
 def find_gap(path, index, pose, points, cfg):
     """The narrowest passage along the path near the robot (Gap, robot frame), or None if
     nothing is narrower than gap_width."""
@@ -278,16 +356,18 @@ def gap_command(gap, cfg):
     ax, ay = math.cos(gap.axis), math.sin(gap.axis)
     wz = max(-cfg.max_turn, min(cfg.max_turn, cfg.turn_gain * gap.axis))
     lined_up = abs(gap.axis) <= cfg.gap_align
-    if past < -cfg.gap_entry + 0.05 or not lined_up:
+    if not lined_up:
         # Approach: toward the entry point on the axis, turning on the way.
         ex, ey = gap.center[0] - ax * cfg.gap_entry, gap.center[1] - ay * cfg.gap_entry
         dist = math.hypot(ex, ey)
         if dist < 0.03 or past > -cfg.gap_entry:           # at (or past) the entry point
-            if lined_up:
-                return None
             return 0.0, 0.0, wz, "gap: line up at the entry"
         v = min(cfg.max_speed, max(cfg.min_speed, dist))
         return v * ex / dist, v * ey / dist, wz, "gap: approach"
+    # Lined up: pass, wherever before the gap the robot is (sliding sideways onto the centre
+    # line). It used to return "nothing to do" when lined up near the entry point: the normal
+    # candidates then turned toward the path's heading 0.8 m ahead, off the gap's axis, gap
+    # mode turned it back, and so on: 30 s wiggling on the spot in a maze_1 mission run.
     # Pass: along the axis, sideways back onto the centre line.
     side = -cfg.gap_center_gain * offset
     vx = cfg.gap_speed * ax - side * ay
@@ -333,10 +413,14 @@ def follow(path, pose, points, cfg=None, start_index=0):
     direction = (rx / norm, ry / norm)
     to_goal = math.hypot(path[-1, 0] - pose[0], path[-1, 1] - pose[1])
     speed = cfg.max_speed * min(1.0, max(left, to_goal) / cfg.approach_dist)
+    room = turn_room(pts, cfg)
+    tight = room < cfg.tight_turn_room
     if path_heading is None or to_goal < cfg.face_path_until:
         heading_error, wz = 0.0, 0.0
     else:
         heading_error = wrap(path_heading - pose[2])
+        if tight and abs(heading_error) > math.pi / 2:      # the axis, backwards
+            heading_error -= math.copysign(math.pi, heading_error)
         wz = max(-cfg.max_turn, min(cfg.max_turn, cfg.turn_gain * heading_error))
 
     # Path-hugging directions: nearer carrots, and the path's own direction where we are.
@@ -360,6 +444,10 @@ def follow(path, pose, points, cfg=None, start_index=0):
     if now < cfg.near:
         speed = min(speed, cfg.near_max_speed)
         wz = max(-cfg.near_max_turn, min(cfg.near_max_turn, wz))
+    if tight:
+        speed = min(speed, cfg.tight_max_speed)
+    if room < 0:
+        wz = 0.0                                            # no room to turn: translate
     options = candidates(direction, speed, wz, heading_error, cfg, close_dirs)
     if abs(heading_error) > cfg.align_first_error:
         wish = options[0]
@@ -373,7 +461,10 @@ def follow(path, pose, points, cfg=None, start_index=0):
     if now < cfg.near:
         options = [(_cap(vx, vy, cfg.near_max_speed) + (max(-cfg.near_max_turn,
                     min(cfg.near_max_turn, w)), label)) for vx, vy, w, label in options]
+    options += fan(direction, speed, cfg)
     for vx, vy, w, label in options:
+        if tight and not can_go_on(pts, vx, vy, w, direction, cfg, need, heading_error):
+            continue                                        # a turn that leaves it stuck
         if trajectory_clearance(pts, vx, vy, w, cfg) >= need:
             return Command(vx, vy, w, carrot=carrot, reason=label, clearance=now,
                            gap=gap), index

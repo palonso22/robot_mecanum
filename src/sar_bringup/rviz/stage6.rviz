@@ -210,6 +210,18 @@ Visualization Manager:
       Reliability Policy: Reliable
       Value: /sar/markers
     Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: Mission
+    Namespaces:
+      {}
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /mission/markers
+    Value: true
   - Alpha: 0.4
     Class: rviz_default_plugins/Map
     Color Scheme: costmap

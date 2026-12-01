@@ -51,5 +51,5 @@ python3 tools/exploration/save_map.py $RUN/live_map.npz
 [[ "$EXTRA" == *perception:=true* ]] && python3 tools/perception/save_victims.py $RUN/victims_live.json
 stop_launch
 cp $LOG $RUN/launch.log
-grep "\[explorer\]" $LOG | sed 's/.*\[explorer\]: //' | grep -v "^Goal (\|seen; next"
+grep "\[explorer\]\|\[mission\]" $LOG | sed 's/.*\[\(explorer\|mission\)\]: //' | grep -v "^Goal (\|seen; next"
 ls $RUN $RUN/bag

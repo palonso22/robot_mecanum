@@ -42,8 +42,8 @@ from detector_from_bag import read_frames, static_transform_3d, to_map  # noqa: 
 from trajectory import align_best, associate, interpolate  # noqa: E402
 from victims import align, score, summary, world_boxes  # noqa: E402
 
-from sar_perception.detector import DetectorConfig, detect  # noqa: E402
-from sar_perception.fusion import FusionConfig, nearest_scan, pair  # noqa: E402
+from sar_perception.detector import DetectorConfig, detect, red_mask  # noqa: E402
+from sar_perception.fusion import FusionConfig, look_at, nearest_scan, pair  # noqa: E402
 from sar_perception.fusion import to_map as boxes_to_map  # noqa: E402
 from sar_perception.lidar_boxes import find_boxes  # noqa: E402
 from sar_perception.tracker import Tracker  # noqa: E402
@@ -96,6 +96,7 @@ def main(argv=None):
     boxes = world_boxes(args.world)
 
     tracker, proposals = Tracker(), Tracker()
+    votes = {}                                             # proposal id -> Counter of votes
     events, accepted, no_lidar = [], 0, 0
     cfg, fcfg = DetectorConfig(), FusionConfig()
     scans = [] if args.camera_only else lidar_boxes(args.run, slam, args.base_frame)
@@ -110,6 +111,14 @@ def main(argv=None):
         camera = to_map(pose, base_from_optical, np.zeros(3))
         map_from_optical = pose_matrix(*pose) @ base_from_optical
         near = None if args.camera_only else nearest_scan(scans[max(si - 5, 0):si], t, fcfg)
+        if not args.camera_only:
+            ofm = np.linalg.inv(map_from_optical)
+            red = red_mask(bgr, cfg)
+            for c in proposals.candidates:
+                if len(c.points) >= 5:
+                    v = look_at(c.position, ofm, k, depth, red, fcfg)
+                    if v:
+                        votes.setdefault(c.id, {"red": 0, "not red": 0, "wall": 0})[v] += 1
         for b in detect(bgr, depth, k, cfg, base_from_optical):
             if not b.accepted:
                 continue
@@ -156,6 +165,20 @@ def main(argv=None):
                         for v in tracker.candidates)]
         on_box = [c for c in props if min(math.hypot(b[1] - c.position[0], b[2] - c.position[1])
                                           for b in boxes) <= 0.25]
+        print("Proposals and the camera's votes (red / not red / wall):")
+        for c in sorted(proposals.victims, key=lambda c: c.id):
+            x, y = c.position
+            nb = min(boxes, key=lambda b: math.hypot(b[1] - x, b[2] - y))
+            d = math.hypot(nb[1] - x, nb[2] - y)
+            what = nb[0] if d <= 0.25 else "nothing (wall?)"
+            vt = votes.get(c.id, {"red": 0, "not red": 0, "wall": 0})
+            red_near = any(math.hypot(x - v.position[0], y - v.position[1]) <= 0.35
+                           for v in tracker.candidates)
+            verdict = ("red candidate" if red_near else
+                       "NOT A BOX (wall)" if vt["wall"] >= 3 and vt["wall"] > vt["not red"] else
+                       "NOT A VICTIM" if vt["not red"] >= 4 else "undecided")
+            print(f"  box? #{c.id:<4} ({x:5.2f}, {y:5.2f}) votes {vt['red']:3d} /"
+                  f"{vt['not red']:3d} /{vt['wall']:3d}  -> {verdict:16s} truth: {what}")
         print(f"LiDAR proposals (confirmed, not red): {len(props)}, {len(on_box)} on a real "
               f"box (" + ", ".join(sorted({min(boxes, key=lambda b: math.hypot(
                   b[1] - c.position[0], b[2] - c.position[1]))[0] for c in on_box})) + "), "

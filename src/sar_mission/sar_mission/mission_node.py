@@ -1,0 +1,220 @@
+"""ROS node: the search-and-rescue mission (Stage 7). Explorer + inspection + return.
+
+It is sar_exploration's explorer (frontier goals until the map is complete: MAPPING, same
+parameters, same `/explore/markers`) with `mission.Mission` deciding when to stop and look:
+while mapping, a candidate that can be seen from a pose at most `mission.near_drive` metres
+away pauses the frontier goal for an inspection, then mapping resumes; after mapping, the
+rest; then, instead of driving straight home as the explorer does:
+
+- **INSPECTING**: perception lists the candidates that need a look on `/sar/to_inspect`
+  (std_msgs/String, JSON: kind, id, xy, viewpoints, detections; latched). For the chosen one
+  `inspection.inspection_pose()` finds a new place to see it from on the current map (with
+  the explorer's passable cells and driving distances); the robot drives there, faces it and
+  waits `look_s` while perception gets frames from there. A drive that makes no progress for
+  `stuck_timeout_s` is cancelled and counts as a failed attempt;
+- **RETURNING** to where it started, then **DONE**, with a summary in the log.
+
+Outputs: `/mission/markers` (the target being inspected and the pose it is seen from),
+the log (every decision; a summary at the end).
+"""
+import dataclasses
+import json
+
+import rclpy
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import Point
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import ColorRGBA, String
+from visualization_msgs.msg import Marker, MarkerArray
+
+from sar_exploration.explorer_node import DONE, EXPLORING, RETURNING, ExplorerNode
+from sar_exploration.frontiers import find_frontiers
+from sar_mission.inspection import InspectConfig, inspection_pose
+from sar_mission import mission as M
+
+INSPECTING = "inspecting"
+
+
+class MissionNode(ExplorerNode):
+    def __init__(self):
+        super().__init__("mission")
+        p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
+        self.ins_cfg = InspectConfig(**{
+            f.name: p(f"inspect.{f.name}", f.default)
+            for f in dataclasses.fields(InspectConfig)})
+        self.mission = M.Mission(M.MissionConfig(**{
+            f.name: p(f"mission.{f.name}", f.default)
+            for f in dataclasses.fields(M.MissionConfig)}))
+        self.logged = 0                                    # mission.log entries printed
+        self.inspection = None                             # (target xy, InspectionPose)
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(String, "/sar/to_inspect", self.on_targets, latched)
+        self.mission_pub = self.create_publisher(MarkerArray, "/mission/markers", 10)
+        self.get_logger().info("Mission: explore, then inspect /sar/to_inspect, then return")
+
+    def on_targets(self, msg):
+        try:
+            self.mission.update_targets(json.loads(msg.data))
+        except (ValueError, KeyError) as e:
+            self.get_logger().warn(f"bad /sar/to_inspect message: {e}")
+
+    # --- MAPPING -> INSPECTING ------------------------------------------------------------
+
+    def finish_exploring(self, result):
+        n = len(result.frontiers)
+        self.get_logger().info(
+            f"Mapping complete: no reachable frontier ({n} left unreachable or blacklisted, "
+            f"{len(self.blacklist)} blacklisted goals), {self.summary()}")
+        self.mission.mapping_done()
+        self.state = INSPECTING
+        open_ = self.mission.open_targets
+        self.get_logger().info(
+            f"Inspecting: {len(open_)} candidate(s) to look at"
+            + "".join(f", {t.key[0]} #{t.key[1]} at ({t.xy[0]:.2f}, {t.xy[1]:.2f}) "
+                      f"{t.detections} det, {len(t.viewpoints)} views" for t in open_))
+
+    def planner(self, pose):
+        """plan(target) -> InspectionPose or None, on the current map from `pose`."""
+        data, res, origin = self.grid()
+        result = find_frontiers(data, res, origin, pose[:2], self.cfg)
+
+        def plan(target):
+            # New view: away from where perception saw it and from our earlier poses.
+            return inspection_pose(data, res, origin, target.xy,
+                                   target.viewpoints + target.tried,
+                                   result.passable, result.distance, self.ins_cfg)
+        return plan
+
+    def step(self):
+        if self.state == EXPLORING and self.mission.open_targets:
+            # Mapping: a candidate near enough for a short detour is looked at right away.
+            pose = self.robot_pose()
+            if pose is not None and self.map is not None:
+                action = self.mission.step(self.now(), self.planner(pose))
+                self.print_log()
+                if action is not None and action.kind == "goto":
+                    self.get_logger().info("Pausing mapping: a candidate is near")
+                    self.cancel()                          # the frontier goal
+                    self.state = INSPECTING
+                    self.do(action)
+                    self.publish_mission_markers()
+                    return
+        if self.state != INSPECTING:
+            super().step()
+            return
+        pose = self.robot_pose()
+        if pose is None:
+            return
+        self.track_motion(pose)
+        if self.goal is not None and self.stuck():
+            self.get_logger().warn(f"no progress for {self.stuck_timeout:.0f} s; giving "
+                                   "up this inspection pose")
+            self.cancel()
+            self.mission.arrived(False, self.now())
+        action = self.mission.step(self.now(), self.planner(pose))
+        self.print_log()
+        if action is not None:
+            self.do(action)
+        self.publish_mission_markers()
+
+    def do(self, action):
+        if action.kind == "goto":
+            t, ip = action.target, action.pose
+            self.inspection = (t.xy, ip)
+            self.get_logger().info(
+                f"Inspecting {t.key[0]} #{t.key[1]} at ({t.xy[0]:.2f}, {t.xy[1]:.2f}) from "
+                f"({ip.x:.2f}, {ip.y:.2f}), {ip.range:.2f} m away, {ip.drive:.1f} m drive "
+                f"(attempt {t.attempts + 1})")
+            self.send_pose((ip.x, ip.y), ip.yaw)
+        elif action.kind == "cancel":
+            self.get_logger().info(f"Cancelling the drive: {action.why}")
+            self.cancel()
+            self.inspection = None
+        elif action.kind == "resume":
+            self.inspection = None
+            self.state = EXPLORING                         # the explorer picks a frontier
+            self.get_logger().info(f"Back to mapping ({action.why})")
+        elif action.kind == "return":
+            self.inspection = None
+            c = self.mission.counts()
+            self.get_logger().info(
+                f"Inspection over ({action.why}): {c['settled']} settled, "
+                f"{c['given up']} given up, {self.summary()}")
+            self.start_return()
+
+    def start_return(self):
+        if self.return_to_start:
+            self.state = RETURNING
+            self.get_logger().info(f"Returning to start ({self.start_pose[0]:.2f}, "
+                                   f"{self.start_pose[1]:.2f})")
+            self.send_pose(self.start_pose[:2])
+        else:
+            self.state = DONE
+
+    def goal_finished(self, status):
+        if self.state != INSPECTING:
+            super().goal_finished(status)
+            return
+        goal, self.goal, self.goal_handle = self.goal, None, None
+        ok = status == GoalStatus.STATUS_SUCCEEDED
+        if not ok:
+            self.get_logger().warn(f"Could not reach the inspection pose "
+                                   f"({goal[0]:.2f}, {goal[1]:.2f})")
+        else:
+            self.get_logger().info(f"At the inspection pose; looking for "
+                                   f"{self.mission.cfg.look_s:.0f} s")
+        self.mission.arrived(ok, self.now())
+
+    def print_log(self):
+        for t, text in self.mission.log[self.logged:]:
+            self.get_logger().info(text)
+        self.logged = len(self.mission.log)
+
+    # --- RViz -----------------------------------------------------------------------------
+
+    def publish_mission_markers(self):
+        out = MarkerArray()
+        out.markers.append(Marker(action=Marker.DELETEALL))
+        stamp = self.get_clock().now().to_msg()
+        if self.inspection is not None:
+            (tx, ty), ip = self.inspection
+            arrow = Marker(ns="inspection pose", id=0, type=Marker.ARROW, action=Marker.ADD)
+            arrow.header.frame_id, arrow.header.stamp = self.map_frame, stamp
+            arrow.points = [Point(x=ip.x, y=ip.y, z=0.1), Point(x=tx, y=ty, z=0.1)]
+            arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.04, 0.1, 0.12
+            arrow.color = ColorRGBA(r=1.0, g=0.85, b=0.0, a=0.9)
+            out.markers.append(arrow)
+        for k, t in enumerate(self.mission.targets.values()):
+            m = Marker(ns="inspection targets", id=k, type=Marker.CYLINDER, action=Marker.ADD)
+            m.header.frame_id, m.header.stamp = self.map_frame, stamp
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = t.xy[0], t.xy[1], 0.01
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = 0.45
+            m.scale.z = 0.02
+            m.color = {"open": ColorRGBA(r=1.0, g=0.85, b=0.0, a=0.5),
+                       "settled": ColorRGBA(r=0.2, g=0.8, b=0.2, a=0.5),
+                       "given up": ColorRGBA(r=0.4, g=0.4, b=0.4, a=0.5)}[t.status]
+            out.markers.append(m)
+        self.mission_pub.publish(out)
+
+    def summary(self):
+        s = super().summary()
+        if self.state in (INSPECTING, RETURNING, DONE) and self.mission.targets:
+            c = self.mission.counts()
+            s += f", inspections: {c['settled']} settled, {c['given up']} given up"
+        return s
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = MissionNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
