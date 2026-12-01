@@ -1,4 +1,4 @@
-# Stage 6: victim detection (6a) and navigation in the box worlds
+# Stage 6: victim detection and navigation in the box worlds
 
 2026-11-30 · branch `slam` · roadmap: [docs/SLAM_PLAN.md](../docs/SLAM_PLAN.md) ·
 previous: [Stage 5 navigation and exploration](stage5_navigation_exploration.md)
@@ -6,7 +6,7 @@ previous: [Stage 5 navigation and exploration](stage5_navigation_exploration.md)
 Stage 6 adds the camera: find the victims (red boxes, 0.25 × 0.25 × 0.30 m) and ignore the
 false victims (blue boxes of the same size). It is split into 6a (a detector for single
 frames, offline), 6b (tracker: map check and multi-view confirmation, offline) and 6c (the
-live node). This note covers 6a and 6b, and the navigation work they needed first: the victim worlds
+live node, with camera + LiDAR fusion). This note covers all three, and the navigation work they needed first: the victim worlds
 put the boxes **in narrow passages**, and the Stage 5 setup could not drive there.
 
 ## The camera and the simulation speed
@@ -193,12 +193,90 @@ Images: [maze_1 viewpoints](stage6/victims_maze1_views.png) ·
 - **Gate 5 never fired**: no recording has a floating detection. It is proven by its unit
   tests only.
 
+## 6c: live, and camera + LiDAR fusion
+
+### The live node
+
+[perception_node.py](../src/sar_perception/sar_perception/perception_node.py) runs the
+detector and tracker on the camera during exploration (`perception:=true`), publishing
+`/sar/candidates`, `/sar/victims` (latched) and `/sar/markers` for RViz: red cylinders =
+victims, blue cubes = boxes of another colour ("not a victim"), spheres = unconfirmed
+candidates, dots = single detections. Two things had to change from offline:
+
+- **The pose at the image's time.** SLAM publishes `map -> odom` once per scan, so the pose
+  for a new image is often not there yet. Looking it up with a timeout dropped 227 of 300
+  frames; now frames wait in a short queue until TF has their pose (up to 1 s).
+- **The map check moved from detections to candidates.** Live, a box glimpsed for the first
+  time is usually not in the map yet (keyframes, a map a second): checking each detection
+  threw away 46 % of them, exactly the rare first glimpses. Now the candidate is re-checked
+  on every map update ("VICTIM confirmed once the map showed the box").
+
+### Fusion: the LiDAR confirms the camera
+
+The camera knows the colour, the LiDAR knows where solid things are.
+[lidar_boxes.py](../src/sar_perception/sar_perception/lidar_boxes.py) finds box-shaped objects
+in each scan: clusters split at range jumps, a straight face or an L, at most a box side
+long, standing out in front of what is behind them. [fusion.py](../src/sar_perception/sar_perception/fusion.py)
+pairs them with the camera's blobs:
+
+- both in `map`, each with the pose at its own timestamp (the scan's, the image's), so the
+  robot's motion between them cancels out; the cluster is projected into the image and
+  matches a blob when its points fall in the blob's columns at the blob's depth (±0.2 m);
+- a paired detection is placed at the **cluster's centre**; a red blob with **no** cluster
+  is rejected. This replaces the map check: no waiting for the map to draw the box;
+- whole LiDAR boxes, whatever their colour, are tracked too: **proposals**, grey cubes in
+  RViz ("a box is here, the camera hasn't seen its colour"), for Stage 7 to go and look.
+
+The LiDAR (0.18 m high) sees the 0.30 m boxes well, but the first version paired only 38 of
+74 red detections on maze_1. Most misses were **boxes partly hidden behind a wall edge**, the
+same view that gave the camera its hidden-box rule: the scan just past one end is the
+nearer wall, so the cluster failed "stands out in front". Now one end may be hidden if the
+other stands out; a straight face seen that way gets its centre half a box in from the
+free end (the box's real edge). Partly hidden clusters only pair with a coloured blob: on
+their own they look like a stretch of wall seen past a corner (4x more clusters away from
+any box), so they are never proposals.
+
+### Results
+
+Offline, the live recordings with and without fusion
+([victims_from_bag.py](../tools/perception/victims_from_bag.py), `--camera-only` = 6b):
+
+| Recording | Victims, camera / fusion | False | Median error, camera → fusion | Red blobs with no LiDAR box |
+|---|---|---|---|---|
+| maze_1 live | 2/2 / 2/2 | 0 | 4.0 → **1.2 cm** | 8 of 74 |
+| maze_3 live | 3/3 / 3/3 | 0 | 1.0 → 0.8 cm | 1 of 105 |
+| maze_2 live | 2/3 / 2/3 | 0 | 7.9 → 7.9 cm | 5 of 99 |
+
+Live, with the explorer:
+
+| Run | Victims | False | Median error | Non-victims | Notes |
+|---|---|---|---|---|---|
+| maze_3, camera | **3/3** | 0 | 1.0 cm | 2 blue | back at the start |
+| maze_1, camera | **2/2** | 0 | 4.0 cm | 2 blue | back at the start, 212 s |
+| maze_2, camera | 2/3 | 0 | 7.9 cm | 2 blue | back at the start, 142 s |
+| maze_2, **fusion** | 2/3 | 0 | 6.3 cm (1.5 SLAM-aligned) | 1 blue | back at the start, 178 s; 7 proposals |
+
+Images: [maze_1, fusion](stage6/victims_maze1_fusion.png) ·
+[maze_2, fusion](stage6/victims_maze2_fusion.png)
+
+- **No false victim anywhere**, with or without fusion: the camera's gates 1–4 and the
+  two-viewpoint rule were already enough in these worlds. The fusion's gain is in the
+  **position**: the LiDAR's range beats the depth image's, e.g. 4.0 → 1.2 cm on maze_1.
+  What remains is SLAM's rotation (maze_2: 6.3 cm as reported, 1.5 cm aligned).
+- **The maze_2 miss is not a detection problem.** The red box at (1.03, −1.90) gets 6–8
+  detections, all paired with a LiDAR box, but from **one viewpoint** only: the explorer
+  passes it once. Fusion can't add a second view; going back to look (Stage 7) can.
+- **Proposals**: both blue boxes are among them in every world, plus 3–11 false ones at wall
+  ends and junctions. Fine for display; a mission that inspects them would waste trips.
+- **Run hygiene**: a launch started with `bash -c '... &'` inherits SIGINT ignored, kept
+  running after "Back at the start" and recorded 3.7 GB until the disk filled.
+  `explore_run.sh` now escalates to SIGTERM/SIGKILL of the process group.
+
 ## Next
 
-- 6c: the live perception node (detector + tracker on the camera and the current `/map`,
-  publishing `/sar/candidates`, `/sar/victims` and markers), run with the explorer and
-  scored with `victims.py`.
+- Stage 7: the mission. Go back to look at candidates seen from one viewpoint (the maze_2
+  miss) and, optionally, at LiDAR proposals; fix the navigator's stalls on the way home.
 - Stage 3's open issue, the front-end's yaw jumps at turns, decides how far victims are
-  from where the robot reports them (up to 17 cm here).
+  from where the robot reports them (up to 17 cm offline, 6 cm live on maze_2).
 - Still to do from 6a: a second maze_1 viewpoint recording, to see whether SLAM's 3–4°
   rotation repeats there.

@@ -30,7 +30,7 @@ Starting point (branch `slam`, commit `0d6f278`): simulator, robot description a
 | 3. Pose graph and loop closure | done, ROS node replayed and run live (known issue: front-end jumps at turns, regression on `maze1_ideal`): [notes/stage3_pose_graph.md](../notes/stage3_pose_graph.md) |
 | 4. Compare with slam_toolbox | not started |
 | 5. Navigation and frontier exploration | done, `ideal` wheels: Nav2 on the live map, frontier explorer maps maze_1 and maze_3 on its own and returns to the start: [notes/stage5_navigation_exploration.md](../notes/stage5_navigation_exploration.md) |
-| 6. Victim detection | 6a and 6b done offline (detector, tracker: 12/12 victims, 0 false over 5 recordings; navigation in the box worlds with our own LiDAR-checked navigator), 6c (live node) to do: [notes/stage6_victim_detection.md](../notes/stage6_victim_detection.md) |
+| 6. Victim detection | Done: detector, tracker and live node with camera + LiDAR fusion (live: 7/8 victims over 3 worlds, 0 false; the miss seen from one viewpoint only); navigation in the box worlds with our own LiDAR-checked navigator: [notes/stage6_victim_detection.md](../notes/stage6_victim_detection.md) |
 | 7. Mission | not started |
 | 8. Evaluation on many mazes | not started |
 
