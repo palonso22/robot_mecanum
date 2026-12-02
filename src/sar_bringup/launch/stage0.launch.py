@@ -24,7 +24,8 @@
   frontiers until the map is complete and then returns to the start; needs nav:=true.
 - mission:=true: the mission (sar_mission mission_node) instead of the explorer: explores
   the same way, then inspects the candidates perception lists on /sar/to_inspect, then
-  returns; needs nav:=true and perception:=true.
+  returns; needs nav:=true and perception:=true. time_limit:=<s> (default 600, 0 = none)
+  and expected_victims:=<n> (default 0 = unknown) make it go home early (Stage 7c).
 - path_publisher: builds those two paths from TF (in `map` with slam:=true, so the SLAM
   estimate is compared with the ground truth; in `odom` without, for wheel odometry).
 - teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
@@ -51,7 +52,8 @@ def _is_true(value):
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
         "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception", "mission")}
+        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception", "mission",
+        "time_limit", "expected_victims")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
     rviz_config = arg["rviz_config"]
@@ -109,7 +111,9 @@ def _launch(context):
             package="sar_mission",
             executable="mission_node",
             output="screen",
-            parameters=[{"use_sim_time": True}],
+            parameters=[{"use_sim_time": True,
+                         "mission.time_limit_s": float(arg["time_limit"]),
+                         "mission.expected_victims": int(arg["expected_victims"])}],
         ))
     elif _is_true(arg["explore"]):
         actions.append(Node(
@@ -190,5 +194,10 @@ def generate_launch_description():
         DeclareLaunchArgument("mission", default_value="false",
                               description="The mission instead of the explorer (needs nav, "
                                           "perception)"),
+        DeclareLaunchArgument("time_limit", default_value="600",
+                              description="Mission: s before it must be home (0 = none)"),
+        DeclareLaunchArgument("expected_victims", default_value="0",
+                              description="Mission: go home once this many victims are "
+                                          "confirmed (0 = unknown)"),
         OpaqueFunction(function=_launch),
     ])

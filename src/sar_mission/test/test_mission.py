@@ -1,7 +1,7 @@
 """Tests for sar_mission.mission: the decisions, with a fake planner."""
 from sar_mission.inspection import InspectionPose
 from sar_mission.mission import (DONE, INSPECTING, MAPPING, RETURNING, SEARCHING, Mission,
-                                 MissionConfig)
+                                 MissionConfig, go_home_reason)
 from sar_mission.search import SearchPose
 
 
@@ -171,3 +171,20 @@ def test_no_search_function_returns_as_before():
     m = Mission()
     m.mapping_done()
     assert m.step(0.0, planner()).kind == "return"
+
+
+def test_go_home_when_the_expected_victims_are_found():
+    cfg = MissionConfig(expected_victims=3, time_limit_s=0)
+    assert go_home_reason(cfg, 50, 4.0, 2) is None
+    assert "3 expected victims" in go_home_reason(cfg, 50, 4.0, 3)
+    assert go_home_reason(MissionConfig(time_limit_s=0), 50, 4.0, 9) is None   # unknown: go on
+
+
+def test_go_home_when_time_runs_out():
+    # 600 s limit, 4 m home at 0.2 m/s: 1.5 x 20 s + 20 s = 50 s needed.
+    cfg = MissionConfig(time_limit_s=600)
+    assert go_home_reason(cfg, 549, 4.0, 0) is None
+    assert "the drive home (4.0 m) needs ~50 s" in go_home_reason(cfg, 550, 4.0, 0)
+    assert go_home_reason(cfg, 530, 8.0, 0) is not None   # farther from home: leaves earlier
+    assert go_home_reason(cfg, 700, 0.0, 0).startswith("time: 0 s left")
+    assert go_home_reason(MissionConfig(time_limit_s=0), 10000, 4.0, 0) is None

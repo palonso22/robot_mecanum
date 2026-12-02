@@ -25,6 +25,12 @@ or not perception got a viewpoint from them), up to `max_attempts`, then it is g
 failed drive counts as an attempt. If the target is settled while the robot drives there
 (seen on the way), the drive is cancelled.
 
+**Going home early** (7c, `go_home_reason`): with `expected_victims` set, as soon as that
+many victims are confirmed (whatever the state: even mid-mapping); with `time_limit_s` set,
+when the time left is no more than the drive home would take (`return_factor` x the path's
+length / `return_speed`, plus `return_margin_s`). A failed drive home is retried up to
+`return_attempts` times.
+
 The node does the driving and reports back with `arrived(ok)`.
 """
 from dataclasses import dataclass, field
@@ -40,6 +46,27 @@ class MissionConfig:
     near_drive: float = 2.0           # m; during mapping, only candidates this close
     search_look_s: float = 1.0        # s at a search pose
     max_search_poses: int = 15
+    time_limit_s: float = 600.0       # s from the start; 0 = none
+    # Mean speed over whole live missions: 0.21-0.26 m/s (stops and turns included).
+    return_speed: float = 0.2         # m/s, to estimate the drive home
+    return_factor: float = 1.5
+    return_margin_s: float = 20.0
+    expected_victims: int = 0         # 0 = unknown: search the whole maze
+    return_attempts: int = 3          # drives home tried before giving up
+
+
+def go_home_reason(cfg, elapsed, drive_home, victims):
+    """Why the robot should stop and go home now, or None. elapsed: s since the start;
+    drive_home: m of path back to the start; victims: confirmed so far."""
+    if cfg.expected_victims > 0 and victims >= cfg.expected_victims:
+        return f"all {cfg.expected_victims} expected victims found"
+    if cfg.time_limit_s > 0:
+        need = cfg.return_factor * drive_home / cfg.return_speed + cfg.return_margin_s
+        left = cfg.time_limit_s - elapsed
+        if left <= need:
+            return (f"time: {max(left, 0):.0f} s left of {cfg.time_limit_s:.0f} s, the drive "
+                    f"home ({drive_home:.1f} m) needs ~{need:.0f} s")
+    return None
 
 
 @dataclass

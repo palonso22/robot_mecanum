@@ -16,7 +16,12 @@ rest; then, instead of driving straight home as the explorer does:
   with less than `search.coverage_goal` of the floor that matters seen, `search.search_pose()`
   finds the pose that would see the most unseen floor per metre driven; drive there, face
   that way, look; until enough is seen or no pose is worth it;
-- **RETURNING** to where it started, then **DONE**, with a summary in the log.
+- **RETURNING** to where it started, then **DONE**, with a summary in the log. A failed
+  drive home is retried (`mission.return_attempts`).
+
+At any time before returning (7c, mission.go_home_reason): once `mission.expected_victims`
+victims are confirmed (`/sar/victims`), or when the time left of `mission.time_limit_s` is
+no more than the drive home needs, the current goal is dropped and the robot goes home.
 
 Outputs: `/mission/markers` (the target being inspected and the pose it is seen from),
 the log (every decision; a summary at the end).
@@ -29,7 +34,7 @@ import numpy as np
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, PoseArray
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import ColorRGBA, String
@@ -67,11 +72,46 @@ class MissionNode(ExplorerNode):
         self.seen = None                                   # latest /sar/seen
         self.coverage = None                               # fraction, last computed
         self.create_subscription(OccupancyGrid, "/sar/seen", self.on_seen, latched)
+        self.victims = 0                                   # confirmed, from /sar/victims
+        self.create_subscription(PoseArray, "/sar/victims", self.on_victims, latched)
+        self.return_tries = 0
         self.mission_pub = self.create_publisher(MarkerArray, "/mission/markers", 10)
         self.get_logger().info("Mission: explore, then inspect /sar/to_inspect, then return")
 
     def on_seen(self, msg):
         self.seen = msg
+
+    def on_victims(self, msg):
+        self.victims = len(msg.poses)
+
+    def drive_home(self, pose):
+        """Metres of path from pose to the start on the current map (straight line if the
+        start isn't reachable on it)."""
+        straight = math.hypot(self.start_pose[0] - pose[0], self.start_pose[1] - pose[1])
+        data, res, origin = self.grid()
+        i = int(math.floor((self.start_pose[1] - origin[1]) / res))
+        j = int(math.floor((self.start_pose[0] - origin[0]) / res))
+        if not (0 <= i < data.shape[0] and 0 <= j < data.shape[1]):
+            return straight
+        d = find_frontiers(data, res, origin, pose[:2], self.cfg).distance[i, j]
+        return float(d) if np.isfinite(d) else straight
+
+    def check_go_home(self, pose):
+        """Go home now if mission.go_home_reason says so. True if it did."""
+        cfg = self.mission.cfg
+        if cfg.time_limit_s <= 0 and cfg.expected_victims <= 0:
+            return False
+        drive = self.drive_home(pose) if cfg.time_limit_s > 0 else 0.0
+        why = M.go_home_reason(cfg, self.now() - self.t_start, drive, self.victims)
+        if why is None:
+            return False
+        self.get_logger().info(f"Going home early ({why}) while {self.state}: "
+                               f"{self.summary()}")
+        self.cancel()
+        self.inspection = None
+        self.publish_mission_markers()
+        self.start_return()
+        return True
 
     def unseen_on_map(self):
         """(unseen floor that matters on the map's grid, fraction seen), or (None, None)."""
@@ -152,6 +192,10 @@ class MissionNode(ExplorerNode):
         return plan
 
     def step(self):
+        if self.state in (EXPLORING, INSPECTING) and self.map is not None:
+            pose = self.robot_pose()
+            if pose is not None and self.check_go_home(pose):
+                return
         if self.state == EXPLORING and self.mission.open_targets:
             # Mapping: a candidate near enough for a short detour is looked at right away.
             pose = self.robot_pose()
@@ -227,6 +271,15 @@ class MissionNode(ExplorerNode):
             self.state = DONE
 
     def goal_finished(self, status):
+        if (self.state == RETURNING and status != GoalStatus.STATUS_SUCCEEDED
+                and self.return_tries < self.mission.cfg.return_attempts - 1):
+            self.return_tries += 1
+            self.goal, self.goal_handle = None, None
+            self.get_logger().warn(f"Could not get back to the start; trying again "
+                                   f"({self.return_tries + 1} of "
+                                   f"{self.mission.cfg.return_attempts})")
+            self.send_pose(self.start_pose[:2])
+            return
         if self.state != INSPECTING:
             super().goal_finished(status)
             return
@@ -276,7 +329,7 @@ class MissionNode(ExplorerNode):
         self.mission_pub.publish(out)
 
     def summary(self):
-        s = super().summary()
+        s = super().summary() + f", {self.victims} victims"
         if self.state in (INSPECTING, RETURNING, DONE) and self.mission.targets:
             c = self.mission.counts()
             s += f", inspections: {c['settled']} settled, {c['given up']} given up"

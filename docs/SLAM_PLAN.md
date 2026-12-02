@@ -31,7 +31,7 @@ Starting point (branch `slam`, commit `0d6f278`): simulator, robot description a
 | 4. Compare with slam_toolbox | not started |
 | 5. Navigation and frontier exploration | done, `ideal` wheels: Nav2 on the live map, frontier explorer maps maze_1 and maze_3 on its own and returns to the start: [notes/stage5_navigation_exploration.md](../notes/stage5_navigation_exploration.md) |
 | 6. Victim detection | Done: detector, tracker and live node with camera + LiDAR fusion (live: 7/8 victims over 3 worlds, 0 false; the miss seen from one viewpoint only); navigation in the box worlds with our own LiDAR-checked navigator: [notes/stage6_victim_detection.md](../notes/stage6_victim_detection.md) |
-| 7. Mission | 7a (inspection) done: 8/8 victims, 0 false, 0 blocked on maze_1/2/3; 7b (camera coverage) done: 97-99 % of the floor seen, 10/10 victims on maze_1-4; 7c (time limit, return, victims follow loop closures) to do: [notes/stage7_mission.md](../notes/stage7_mission.md) |
+| 7. Mission | 7a (inspection) done: 8/8 victims, 0 false, 0 blocked on maze_1/2/3; 7b (camera coverage) done: 97-99 % of the floor seen, 10/10 victims on maze_1-4; 7c done: ICP fix (maze_3's drift: 12.9 -> 0.5 cm victim error), victims follow loop closures, time limit and `expected_victims` tested live, 10/10 victims, 0 false, home in 155-168 s: [notes/stage7_mission.md](../notes/stage7_mission.md) |
 | 8. Evaluation on many mazes | not started |
 
 ## What the simulator gives us (verified)
@@ -255,7 +255,9 @@ viewpoint only), back at the start, also when a time limit runs out.
   Victims that follow the map: store each confirmed victim relative to the SLAM keyframe
   that saw it, so a loop closure moves it with the map (7b, maze_3: a 2 deg heading error
   picked up at 0.5 m/s while turning ~50 deg/s left two victims ~13 cm off after the loop
-  closure fixed the pose); and cap the turn rate when driving fast.
+  closure fixed the pose); and cap the turn rate when driving fast. *Done; the cause was
+  not speed but ICP pairing a new wall with the end of a known one (no turn-rate cap
+  needed): see the note.*
 - Output: `/sar/victims` (confirmed victims, `PoseArray` in `map`) + markers; a final summary
   in the log. Evaluation on maze_1/2/3 live against the Stage 6 baseline: victims, false,
   error, mission time and distance, floor seen by the camera, inspections (useful or not),
