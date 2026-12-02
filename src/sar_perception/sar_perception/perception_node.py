@@ -10,6 +10,9 @@ Inputs:
   of sim time;
 - `/scan`: box-shaped clusters (lidar_boxes.find_boxes), placed in `map` with TF at the
   scan's timestamp (queued like the frames);
+- `/slam/keyframes` (SLAM keyframe poses): every detection and viewpoint is also stored
+  relative to the newest keyframe (tracker.py); when a loop closure moves the keyframes,
+  candidates, victims and proposals move with them (Stage 7c);
 - `/map` (latest): with fusion, to tell free-standing boxes from wall ends among the
   proposals; with `fusion:=false`, for the tracker's map check (gate 5).
 
@@ -49,6 +52,7 @@ Outputs:
 import collections
 import dataclasses
 import json
+import math
 
 import cv2
 import message_filters
@@ -73,6 +77,10 @@ from sar_perception.coverage import CoverageConfig, SeenGrid, view_rays
 from sar_perception.fusion import to_map as boxes_to_map
 from sar_perception.lidar_boxes import BoxConfig, find_boxes
 from sar_perception.tracker import Tracker, TrackerConfig
+
+
+def _yaw(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
 def _matrix(tf):
@@ -147,6 +155,9 @@ class PerceptionNode(Node):
         map_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, map_qos)
+        self.create_subscription(PoseArray, "/slam/keyframes", self.on_keyframes, map_qos)
+        self.keyframes = []
+        self.reanchored, self.max_move = 0, 0.0             # loop closures that moved things
         if self.fusion:
             self.create_subscription(LaserScan, p("scan_topic", "/scan"), self.on_scan,
                                      qos_profile_sensor_data)
@@ -199,6 +210,36 @@ class PerceptionNode(Node):
         self.others.update_map(self.grid)
         if self.tracker.candidates or self.others.candidates:
             self.publish(msg.header.stamp)
+
+    def on_keyframes(self, msg):
+        """New keyframe poses. Usually one more keyframe and the rest unchanged: only record
+        them. After a loop closure the old ones moved: move everything anchored to them."""
+        poses = [(q.position.x, q.position.y, _yaw(q.orientation)) for q in msg.poses]
+        n = min(len(poses), len(self.keyframes))
+        shift = max((max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]))
+                     for a, b in zip(poses[:n], self.keyframes[:n])), default=0.0)
+        self.keyframes = poses
+        trackers = (self.tracker, self.others, self.proposals)
+        if shift < 1e-4:
+            for t in trackers:
+                t.keyframes = list(poses)
+            return
+        results = [t.move_keyframes(poses) for t in trackers]
+        moved = max(m for m, _ in results)
+        self.reanchored += 1
+        self.max_move = max(self.max_move, moved)
+        for c in results[0][1]:
+            x, y = c.position
+            self.get_logger().info(f"VICTIM #{c.id} confirmed at ({x:.2f}, {y:.2f}) after a loop "
+                                   f"closure joined its detections: {len(c.points)} detections "
+                                   f"from {len(c.viewpoints)} viewpoints")
+        for c in self.proposals.candidates:
+            if self.grid is not None and self.fusion:
+                self.standing[c.id] = free_standing(self.grid, c.position, self.stand_cfg)
+        if moved >= 0.01:
+            self.get_logger().info(f"keyframes moved (loop closure): victims and boxes moved "
+                                   f"up to {100 * moved:.1f} cm")
+        self.publish(msg.header.stamp)
 
     def on_frame(self, color_msg, depth_msg):
         if self.intrinsics is None:
@@ -556,7 +597,9 @@ class PerceptionNode(Node):
             + (f", {self.no_lidar} red blobs with no LiDAR box, proposals: "
                + ", ".join(f"{n} {k}" for k, n in self.proposal_counts().items())
                if self.fusion else "")
-            + (f", {self.no_tf} frames without TF" if self.no_tf else ""))
+            + (f", {self.no_tf} frames without TF" if self.no_tf else "")
+            + (f", keyframes moved {self.reanchored} times (victims and boxes up to "
+               f"{100 * self.max_move:.1f} cm)" if self.reanchored else ""))
 
 
 def main(args=None):

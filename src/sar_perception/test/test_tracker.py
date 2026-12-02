@@ -121,3 +121,43 @@ def test_max_points_keeps_the_latest():
     feed(tr, (1.0, 0.0), (0.0, 0.0), 30)
     (c,) = tr.candidates
     assert len(c.points) == 10 and len(c.stamps) == 10 and c.stamps[0] == pytest.approx(2.0)
+
+
+def test_victims_move_with_the_keyframes_they_were_seen_from():
+    # A box at (2, 0) seen before a loop closure from keyframe 1 at (1, 0). The closure moves
+    # keyframe 1 by 0.1 m and turns it 5 deg: the victim, its detections and its viewpoints
+    # move rigidly with it. Keyframe 0 (no detections) stays put.
+    t = Tracker()
+    t.keyframes = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+    feed(t, (2.0, 0.0), (1.0, 0.0), 3)
+    feed(t, (2.0, 0.0), (1.0, 0.5), 3, t0=1.0)
+    (v,) = t.victims
+    a = np.radians(5)
+    t.move_keyframes([(0.0, 0.0, 0.0), (1.1, 0.0, a)])
+    assert v.position == pytest.approx((1.1 + np.cos(a), np.sin(a)), abs=1e-9)
+    assert v.viewpoints[1] == pytest.approx((1.1 - 0.5 * np.sin(a), 0.5 * np.cos(a)), abs=1e-9)
+
+
+def test_a_loop_closure_merges_two_candidates_of_one_box():
+    # Drift: the same box placed 0.5 m apart before and after a long loop (keyframes 0 and 1).
+    # The closure moves keyframe 1 back by 0.5 m: one candidate, with both sets of detections.
+    t = Tracker()
+    t.keyframes = [(0.0, 0.0, 0.0)]
+    feed(t, (1.0, 0.0), (0.0, 0.0), 3)
+    t.keyframes = [(0.0, 0.0, 0.0), (0.5, 1.0, 0.0)]
+    feed(t, (1.5, 0.0), (0.5, 0.5), 3, t0=1.0)
+    assert len(t.candidates) == 2
+    moved, done = t.move_keyframes([(0.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+    assert moved == pytest.approx(0.5)
+    (c,) = t.candidates
+    assert done == [c]
+    assert len(c.points) == 6 and c.position == pytest.approx((1.0, 0.0))
+    assert len(c.viewpoints) == 2 and c.confirmed
+
+
+def test_without_keyframes_nothing_is_anchored():
+    t = Tracker()
+    feed(t, (1.0, 0.0), (0.0, 0.0), 3)
+    assert t.candidates[0].anchors == [None] * 3
+    t.move_keyframes([(0.5, 0.0, 0.0)])                   # keyframes arriving late: no-op
+    assert t.candidates[0].position == pytest.approx((1.0, 0.0))

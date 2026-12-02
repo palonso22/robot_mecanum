@@ -21,6 +21,13 @@ A candidate's position is the median of its detections (robust to the odd bad on
 Candidates that end up closer than `assoc_radius` (each built from a different side of the
 same box) are merged. A victim stays confirmed.
 
+**Anchoring to SLAM keyframes** (Stage 7c): a loop closure moves the keyframes, and with
+them the map; detections placed before it would stay where the old estimate put them. So,
+once `keyframes` is set (the SLAM keyframe poses, /slam/keyframes), each detection and each
+viewpoint is also stored relative to the newest keyframe (the one SLAM was tracking from
+when it was placed), and `move_keyframes()` recomputes them from the new keyframe poses (and
+merges candidates that now overlap).
+
 Positions are in the map frame, metres. The grid is the occupancy map as /map publishes it:
 (int array H x W, -1 unknown or 0-100 %; resolution; (x, y) of cell (0, 0)'s corner).
 """
@@ -51,6 +58,8 @@ class Candidate:
     points: list = field(default_factory=list)       # (x, y) of each detection
     stamps: list = field(default_factory=list)
     viewpoints: list = field(default_factory=list)   # distinct camera positions (x, y)
+    anchors: list = field(default_factory=list)      # per point: (keyframe, (x, y) in it) or None
+    view_anchors: list = field(default_factory=list)  # the same per viewpoint
     in_map: bool = None                              # gate 5 on the latest map; None = no map
     confirmed: bool = False
     confirmed_at: float = None                       # stamp of confirmation
@@ -66,10 +75,24 @@ class Candidate:
         p = np.asarray(self.points)
         return float(np.median(np.hypot(p[:, 0] - x, p[:, 1] - y)))
 
-    def add_viewpoint(self, camera, spacing):
+    def add_viewpoint(self, camera, spacing, anchor=None):
         if all(math.hypot(camera[0] - v[0], camera[1] - v[1]) >= spacing
                for v in self.viewpoints):
             self.viewpoints.append(tuple(camera))
+            self.view_anchors.append(anchor)
+
+
+def to_keyframe(pose, xy):
+    """xy (map) in the frame of the keyframe at pose (x, y, yaw)."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    dx, dy = xy[0] - pose[0], xy[1] - pose[1]
+    return (c * dx + s * dy, -s * dx + c * dy)
+
+
+def from_keyframe(pose, rel):
+    """Inverse of to_keyframe: a point in a keyframe's frame, in the map."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return (pose[0] + c * rel[0] - s * rel[1], pose[1] + s * rel[0] + c * rel[1])
 
 
 def near_occupied(grid, xy, radius, occupied=65):
@@ -95,7 +118,42 @@ class Tracker:
         self.cfg = cfg or TrackerConfig()
         self.candidates = []
         self.grid = None
+        self.keyframes = []           # SLAM keyframe poses (x, y, yaw); empty: no anchoring
         self._next_id = 1
+
+    def anchor(self, xy):
+        """(newest keyframe, xy in its frame), or None without keyframes."""
+        if not self.keyframes:
+            return None
+        k = len(self.keyframes) - 1
+        return k, to_keyframe(self.keyframes[k], xy)
+
+    def move_keyframes(self, poses):
+        """New keyframe poses (all of them, in order): recompute every anchored detection
+        and viewpoint, then merge candidates that now overlap (a merged one may now be
+        ready). Returns (largest move of a candidate's position in m, candidates this
+        confirmed)."""
+        self.keyframes = [tuple(p) for p in poses]
+        moved = 0.0
+        for c in self.candidates:
+            before = c.position if c.points else None
+            for lst, anchors in ((c.points, c.anchors), (c.viewpoints, c.view_anchors)):
+                for n, a in enumerate(anchors):
+                    if a is not None and a[0] < len(self.keyframes):
+                        lst[n] = from_keyframe(self.keyframes[a[0]], a[1])
+            if before is not None:
+                x, y = c.position
+                moved = max(moved, math.hypot(x - before[0], y - before[1]))
+        done = []
+        for c in list(self.candidates):
+            if c in self.candidates:
+                self._merge(c)
+                self._check_map(c)
+        for c in self.candidates:
+            if not c.confirmed and self._ready(c):
+                c.confirmed, c.confirmed_at = True, max(c.stamps)
+                done.append(c)
+        return moved, done
 
     @property
     def victims(self):
@@ -147,9 +205,11 @@ class Tracker:
             what = "joined"
         best.points.append((float(xy[0]), float(xy[1])))
         best.stamps.append(stamp)
+        best.anchors.append(self.anchor(xy))
         if cfg.max_points and len(best.points) > cfg.max_points:
             del best.points[:-cfg.max_points], best.stamps[:-cfg.max_points]
-        best.add_viewpoint(camera_xy, cfg.viewpoint_spacing)
+            del best.anchors[:-cfg.max_points]
+        best.add_viewpoint(camera_xy, cfg.viewpoint_spacing, self.anchor(camera_xy))
         self._merge(best)
         self._check_map(best)
         if not best.confirmed and self._ready(best):
@@ -174,8 +234,9 @@ class Tracker:
             if math.hypot(ox - cx, oy - cy) <= self.cfg.assoc_radius:
                 c.points += other.points
                 c.stamps += other.stamps
-                for v in other.viewpoints:
-                    c.add_viewpoint(v, self.cfg.viewpoint_spacing)
+                c.anchors += other.anchors
+                for v, a in zip(other.viewpoints, other.view_anchors):
+                    c.add_viewpoint(v, self.cfg.viewpoint_spacing, a)
                 if other.confirmed and not c.confirmed:
                     c.confirmed, c.confirmed_at = True, other.confirmed_at
                 self.candidates.remove(other)

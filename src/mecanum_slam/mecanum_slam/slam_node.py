@@ -29,6 +29,10 @@ Outputs:
   the two stamps made TF blend old and new corrections and show spikes of up to 0.36 m after
   large corrections. Only one kind of stamp is used now.)
 - `/slam/pose` (geometry_msgs/PoseStamped): the estimate after each scan.
+- `/slam/keyframes` (geometry_msgs/PoseArray, reliable + transient local): every keyframe's
+  current pose, index = keyframe number, republished with /slam/graph (on every new keyframe,
+  so also right after an optimisation). Perception (Stage 7c) ties victims to keyframes with
+  it, so a loop closure moves them with the map.
 
 The map frame is defined by the robot's first pose: (0, 0, 0) is where it started.
 """
@@ -37,7 +41,7 @@ import math
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import Point, PoseStamped, TransformStamped
+from geometry_msgs.msg import Point, Pose, PoseArray, PoseStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -102,12 +106,13 @@ class SlamNode(Node):
         self.map_pub = self.create_publisher(OccupancyGrid, "/map", map_qos)
         self.pose_pub = self.create_publisher(PoseStamped, "/slam/pose", 10)
         self.graph_pub = self.create_publisher(MarkerArray, "/slam/graph", map_qos)
+        self.keyframes_pub = self.create_publisher(PoseArray, "/slam/keyframes", map_qos)
         self.create_subscription(LaserScan, scan_topic, self.on_scan, qos_profile_sensor_data)
         self.create_timer(p("map_period_s", 1.0), self.publish_map)
         self.create_timer(0.05, self.process_pending)
         self.get_logger().info(f"Our SLAM (scan matching + loop closure) on {scan_topic}: "
                                f"publishing /map, {self.map_frame} -> {self.odom_frame}, "
-                               "/slam/pose, /slam/graph")
+                               "/slam/pose, /slam/graph, /slam/keyframes")
 
     def _lookup(self, parent, child, stamp):
         """(x, y, yaw) of `child` in `parent` at `stamp`, without waiting."""
@@ -224,6 +229,15 @@ class SlamNode(Node):
                         for q in pair]
             markers.markers.append(m)
         self.graph_pub.publish(markers)
+        keyframes = PoseArray()
+        keyframes.header.stamp = stamp
+        keyframes.header.frame_id = self.map_frame
+        for x, y, yaw in poses:
+            q = Pose()
+            q.position.x, q.position.y = x, y
+            _set_yaw(q.orientation, yaw)
+            keyframes.poses.append(q)
+        self.keyframes_pub.publish(keyframes)
 
     def publish_map(self):
         if self.map_dirty and (self.last_rebuild is None or (
