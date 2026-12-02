@@ -33,7 +33,7 @@ import math
 import numpy as np
 from scipy import ndimage
 
-from mecanum_slam.icp import Reference, icp
+from mecanum_slam.icp import Reference, neighbours_for, icp
 from mecanum_slam.se2 import relative, transform_points
 
 
@@ -170,11 +170,16 @@ class LoopCloser:
         if ambiguity > c.max_ambiguity:
             attempt.reason = f"ambiguous {ambiguity:.2f}"
             return attempt, None
-        reference = Reference(reference_points)
+        reference = Reference(reference_points, neighbours_for(hi - lo + 1))
         if len(reference) < 30:
             attempt.reason = "reference too small"
             return attempt, None
-        result = icp(scan, reference, pose)
+        # Plain least squares here, without the front end's normal check and robust weights:
+        # a maze look-alike (corridors 1.4 m apart, maze_1) fits most of the scan, and only
+        # the few dots that don't fit tell it apart. The guards would push those dots aside
+        # and the look-alike would pass the inlier and rmse checks below (3 wrong closures,
+        # 0.7 m error, before this).
+        result = icp(scan, reference, pose, normal_check_deg=None, huber=None)
         attempt.inlier_ratio, attempt.rmse = result.inlier_ratio, result.rmse
         cov = result.covariance
         std_xy = math.sqrt(max(np.linalg.eigvalsh(cov[:2, :2]).max(), 0.0)) \

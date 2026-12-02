@@ -3,6 +3,9 @@
 # navigator's markers (/nav/markers: carrot, footprint projected ahead) for controller:=ours,
 # and the victims (/sar/markers: red cylinders = victims, blue cubes = boxes that aren't red,
 # spheres = not yet confirmed, dots = single detections) for perception:=true.
+# Ground truth vs SLAM: the TF frame ground_truth_base (the simulator's true pose, aligned to
+# map when SLAM starts) and the two trails, /sar/path/ground_truth (orange) and
+# /sar/path/estimate (blue, the SLAM pose); the gap between them is the SLAM error.
 # Keep the Camera display ENABLED in this file: a *disabled* Image display crashes RViz
 # Humble while the config loads (see stage5.rviz). Hide it at run time if needed, but
 # don't save the config with it unticked.
@@ -80,6 +83,8 @@ Visualization Manager:
       laser_link:
         Value: true
       odom:
+        Value: true
+      ground_truth_base:
         Value: true
     Marker Scale: 0.4
     Name: TF
@@ -308,6 +313,60 @@ Visualization Manager:
       History Policy: Keep Last
       Reliability Policy: Reliable
       Value: /plan
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 255; 140; 0
+    Enabled: true
+    Head Diameter: 0.3
+    Head Length: 0.2
+    Length: 0.3
+    Line Style: Lines
+    Line Width: 0.03
+    Name: Ground truth path
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.03
+    Pose Color: 255; 85; 255
+    Pose Style: None
+    Radius: 0.03
+    Shaft Diameter: 0.1
+    Shaft Length: 0.1
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /sar/path/ground_truth
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 30; 120; 230
+    Enabled: true
+    Head Diameter: 0.3
+    Head Length: 0.2
+    Length: 0.3
+    Line Style: Lines
+    Line Width: 0.03
+    Name: SLAM path
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.03
+    Pose Color: 255; 85; 255
+    Pose Style: None
+    Radius: 0.03
+    Shaft Diameter: 0.1
+    Shaft Length: 0.1
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /sar/path/estimate
     Value: true
   - Alpha: 1
     Class: rviz_default_plugins/Polygon

@@ -28,7 +28,7 @@ import math
 
 import numpy as np
 
-from mecanum_slam.icp import Reference, icp
+from mecanum_slam.icp import Reference, icp, neighbours_for
 from mecanum_slam.se2 import compose, relative, transform_points
 
 
@@ -78,7 +78,7 @@ class LidarOdometry:
         self.keyframes.append((self.pose, points))
         recent = self.keyframes[-self.config.submap_keyframes:]
         world = np.vstack([transform_points(pose, pts) for pose, pts in recent])
-        self.reference = Reference(world)
+        self.reference = Reference(world, neighbours_for(len(recent)))
 
     def move_keyframes(self, poses):
         """Replace the keyframe poses (e.g. after pose-graph optimisation), in order.
@@ -90,7 +90,8 @@ class LidarOdometry:
         self.keyframes = [(tuple(p), pts) for p, (_, pts) in zip(poses, self.keyframes)]
         self.pose = compose(self.keyframes[-1][0], offset)
         recent = self.keyframes[-self.config.submap_keyframes:]
-        self.reference = Reference(np.vstack([transform_points(p, pts) for p, pts in recent]))
+        self.reference = Reference(np.vstack([transform_points(p, pts) for p, pts in recent]),
+                                   neighbours_for(len(recent)))
 
     def update(self, points, odom_pose):
         """One scan (`points` in the robot frame) with the odometry pose at the same time."""

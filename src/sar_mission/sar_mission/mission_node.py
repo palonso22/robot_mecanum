@@ -38,7 +38,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from sar_exploration.explorer_node import DONE, EXPLORING, RETURNING, ExplorerNode
 from sar_exploration.frontiers import find_frontiers
 from sar_mission.inspection import InspectConfig, inspection_pose
-from sar_mission.search import SearchConfig, search_pose
+from sar_mission.search import SearchConfig, box_could_hide, search_pose
 from sar_perception.coverage import CoverageConfig, cell_centres, target_cells
 from sar_mission import mission as M
 
@@ -105,12 +105,16 @@ class MissionNode(ExplorerNode):
                                        "of the floor")
                 return None
             data, res, origin = self.grid()
+            # Only where the LiDAR can't rule a box out (next to its blind spots).
+            unseen = unseen & box_could_hide(data, res, self.search_cfg)
             result = find_frontiers(data, res, origin, pose[:2], self.cfg)
             sp = search_pose(data, res, origin, unseen, result.passable, result.distance,
                              self.mission.search_poses, self.search_cfg)
             if sp is None:
-                self.get_logger().info(f"Search done: {100 * frac:.1f} % of the floor seen, "
-                                       "no pose would see enough more")
+                self.get_logger().info(
+                    f"Search done: {100 * frac:.1f} % of the floor seen; "
+                    f"{unseen.sum() * res ** 2:.2f} m2 unseen where a box could hide from the "
+                    "LiDAR, no pose would see enough of it")
             return sp
         return search
 

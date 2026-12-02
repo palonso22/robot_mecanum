@@ -36,7 +36,10 @@ class InspectConfig:
     max_range: float = 1.5
     best_range: float = 1.0
     range_weight: float = 2.0         # cost per m off best_range, vs per m driven
-    new_view: float = 0.30            # m from existing viewpoints (tracker viewpoint_spacing)
+    # m from existing viewpoints: the tracker's viewpoint_spacing (0.30) plus the navigator's
+    # goal_tolerance (0.15). Without the margin the robot could stop short and the view
+    # wasn't new (maze_3, 7c: a real victim given up after two looks, both under 0.30 m).
+    new_view: float = 0.45
     camera_forward: float = 0.055     # m, camera ahead of the robot's centre
     box_half: float = 0.20            # m; line of sight checked up to this short of the centre
     free_threshold: int = 50          # % below which a cell is free (as frontiers)

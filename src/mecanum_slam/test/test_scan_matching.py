@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from mecanum_slam.icp import Reference, icp
+from mecanum_slam.icp import Reference, icp, neighbours_for
 from mecanum_slam.lidar_odometry import Config, LidarOdometry
 from mecanum_slam.se2 import compose, inverse, relative, transform_points
 
@@ -68,6 +68,28 @@ def test_icp_with_sensor_noise():
     r = icp(points_of(raycast(ROOM, true, noise=0.005, rng=rng)), reference, (0.3, 0.0, -0.1))
     assert math.hypot(r.pose[0] - true[0], r.pose[1] - true[1]) < 0.02
     assert abs(r.pose[2] - true[2]) < math.radians(1.0)
+
+
+def test_a_new_wall_next_to_a_known_one_does_not_turn_the_match():
+    # maze_3, Stage 7c: a wall seen for the first time where a known wall ends. Its dots
+    # paired with the known wall's last dots (a line the other way) and turned the match
+    # by ~1 deg; the normal check and robust weights keep it out.
+    angles = np.linspace(-math.pi, math.pi, 1080, endpoint=False)
+    known = [((0.5, 0.5), (2.5, 0.5)), ((2.5, 0.5), (2.5, 2.4)), ((-0.5, 1.5), (1.5, 1.5)),
+             ((-0.5, -0.5), (-0.5, 1.5)), ((-0.5, -0.5), (0.5, -0.5))]
+    new_wall = [((1.6, 2.5), (2.5, 2.5))]
+    true = (1.1, 1.0, 0.3)
+    rng = np.random.default_rng(0)
+    stack = np.vstack([points_of(raycast(known, true, angles, 0.005, rng), angles)
+                       for _ in range(10)])                    # 10 keyframes, as live
+    reference = Reference(transform_points(true, stack), neighbours_for(10))
+    scan = points_of(raycast(known + new_wall, true, angles, 0.005, rng), angles)
+    old = icp(scan, Reference(transform_points(true, stack), 6), true,
+              normal_check_deg=None, huber=None, scan_k_normal=6)
+    r = icp(scan, reference, true)
+    assert abs(math.degrees(old.pose[2] - true[2])) > 0.5        # the failure, reproduced
+    assert abs(math.degrees(r.pose[2] - true[2])) < 0.1
+    assert math.hypot(r.pose[0] - true[0], r.pose[1] - true[1]) < 0.005
 
 
 def test_corridor_is_uncertain_along_its_length():

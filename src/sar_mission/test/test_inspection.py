@@ -47,14 +47,14 @@ def test_pose_faces_the_box_at_about_a_metre():
 
 
 def test_pose_is_a_new_view():
-    # The box was already seen from the robot's side (west); the new pose must be 0.3 m
+    # The box was already seen from the robot's side (west); the new pose must be 0.45 m
     # away from that camera position.
     g = room()
     put_box(g, 3.0, 1.5)
     seen_from = (2.0, 1.5)
     p = plan(g, (1.0, 1.5), (3.0, 1.5), viewpoints=[seen_from])
     cam = (p.x + 0.055 * math.cos(p.yaw), p.y + 0.055 * math.sin(p.yaw))
-    assert math.hypot(cam[0] - seen_from[0], cam[1] - seen_from[1]) >= 0.3
+    assert math.hypot(cam[0] - seen_from[0], cam[1] - seen_from[1]) >= 0.45
 
 
 def test_no_pose_behind_a_wall():

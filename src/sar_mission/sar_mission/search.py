@@ -14,6 +14,12 @@ camera would see the most unseen floor per metre of driving:
 - score: gain / (metres of driving + `drive_offset`), among the poses that see at least
   `min_gain` m2 (none: None).
 
+Only floor where a box could still hide counts (`box_could_hide`, 7c): the LiDAR has mapped
+every box that stands in its view (perception proposes and inspects them), so in a mapped,
+empty room there is nothing left for the camera to find. What the LiDAR can't rule out is
+next to its blind spots: unknown patches touching free floor (behind obstacles, frontiers it
+gave up on).
+
 Poses within `revisit` of earlier search poses are skipped (if looking from one didn't mark
 the floor, going back won't either). Grid as /map ((H, W) int, -1 unknown, 0-100).
 """
@@ -41,6 +47,9 @@ class SearchConfig:
     revisit: float = 0.3              # m
     free_threshold: int = 50
     occupied_threshold: int = 65
+    blind_width: float = 0.15         # m; narrower unknown strips are map noise
+    max_hole: float = 0.10            # m2; holes in occupied cells up to this are inside a box
+    hide_radius: float = 0.35         # m of floor around a blind spot that counts
 
 
 @dataclass
@@ -50,6 +59,45 @@ class SearchPose:
     yaw: float
     gain: float                       # m2 of unseen floor expected
     drive: float                      # m
+
+
+def box_could_hide(grid, resolution, cfg=None):
+    """(H, W) bool: cells within `hide_radius` of a LiDAR blind spot: an unknown patch that
+    touches free floor, is wide enough for part of a box (`blind_width`), isn't a small hole
+    in occupied cells (the inside of a mapped box or wall is unknown too, but nothing hides
+    there) and doesn't reach the grid's edge (the outside of the maze)."""
+    cfg = cfg or SearchConfig()
+    grid = np.asarray(grid)
+    free = (grid >= 0) & (grid < cfg.free_threshold)
+    occupied = grid >= cfg.occupied_threshold
+    # Small holes in the occupied cells (closed over gaps up to a box side, for a box seen
+    # from two sides only) are inside a box or a wall. The maze inside its outer wall is a
+    # hole too, but a big one.
+    closed = ndimage.binary_closing(occupied, iterations=3)
+    holes, nh = ndimage.label(ndimage.binary_fill_holes(closed) & ~closed)
+    small = np.zeros(nh + 1, dtype=bool)
+    small[1:] = (ndimage.sum(np.ones(grid.shape), holes, index=np.arange(1, nh + 1))
+                 * resolution ** 2 <= cfg.max_hole)
+    small[0] = False
+    unknown = (grid < 0) & ~small[holes] & ~closed
+    labels, n = ndimage.label(unknown)
+    if n == 0:
+        return np.zeros(grid.shape, dtype=bool)
+    # Unknown reaching the grid's edge is the outside of the maze.
+    edge = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
+    w = max(int(round(cfg.blind_width / resolution)), 1)
+    core = ndimage.binary_erosion(unknown, structure=np.ones((w, w), bool))
+    keep = np.zeros(n + 1, dtype=bool)
+    keep[np.unique(labels[core])] = True
+    touch = np.zeros(n + 1, dtype=bool)
+    touch[np.unique(labels[ndimage.binary_dilation(free) & unknown])] = True
+    keep &= touch
+    keep[edge] = False
+    keep[0] = False
+    spots = keep[labels]
+    if not spots.any():
+        return spots
+    return ndimage.distance_transform_edt(~spots) * resolution <= cfg.hide_radius
 
 
 def search_pose(grid, resolution, origin, unseen, passable, distance, visited=(), cfg=None):

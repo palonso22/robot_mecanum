@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from sar_exploration.frontiers import FrontierConfig, find_frontiers
-from sar_mission.search import SearchConfig, search_pose
+from sar_mission.search import SearchConfig, box_could_hide, search_pose
 
 RES = 0.05
 ORIGIN = (0.0, 0.0)
@@ -72,3 +72,23 @@ def test_a_far_pose_seeing_a_lot_beats_a_near_one_seeing_a_sliver():
     u = unseen_box(g, 0.9, 0.3, 1.0, 0.5) | unseen_box(g, 4.5, 0.2, 5.9, 2.8)
     p = plan(g, (0.5, 0.5), u)
     assert p is not None and p.gain >= SearchConfig().min_gain and p.x > 2.5
+
+
+def test_a_box_can_only_hide_next_to_lidar_blind_spots():
+    g = np.full((80, 80), -1, dtype=np.int16)
+    g[10:70, 10:70] = 0
+    g[10, 10:70] = g[69, 10:70] = g[10:70, 10] = g[10:70, 69] = 100   # a mapped room
+    g[30:35, 30:35] = 100
+    g[31:34, 31:34] = -1                                  # a mapped box: unknown inside
+    assert not box_could_hide(g, RES).any()               # nothing left for the camera
+    shadow = g.copy()
+    shadow[50:60, 50:62] = -1                             # 0.5 x 0.6 m the LiDAR never saw
+    hide = box_could_hide(shadow, RES)
+    assert hide[55, 45] and not hide[20, 20]              # next to it, not across the room
+    gap = g.copy()
+    gap[40, 69] = 0
+    gap[40, 70:] = -1                                     # a gap to the outside of the maze
+    assert not box_could_hide(gap, RES).any()
+    strip = g.copy()
+    strip[20:60, 11] = -1                                 # one cell along a wall: map noise
+    assert not box_could_hide(strip, RES).any()

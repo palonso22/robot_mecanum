@@ -25,7 +25,8 @@
 - mission:=true: the mission (sar_mission mission_node) instead of the explorer: explores
   the same way, then inspects the candidates perception lists on /sar/to_inspect, then
   returns; needs nav:=true and perception:=true.
-- path_publisher: builds those two paths from TF.
+- path_publisher: builds those two paths from TF (in `map` with slam:=true, so the SLAM
+  estimate is compared with the ground truth; in `odom` without, for wheel odometry).
 - teleop:=true: keyboard teleop in its own xterm (jar_bringup/teleop.launch.py).
 - record:=true: records the run with `record_run` into ./bags/<date>_<run_name>/
   (relative to the directory the launch is started from).
@@ -76,7 +77,8 @@ def _launch(context):
             package="sar_bringup",
             executable="path_publisher",
             output="screen",
-            parameters=[{"use_sim_time": True}],
+            parameters=[{"use_sim_time": True,
+                         "fixed_frame": "map" if _is_true(arg["slam"]) else "odom"}],
         ),
         # Delayed like jar_bringup's RViz so the robot description is already published.
         TimerAction(period=5.0, actions=[Node(
