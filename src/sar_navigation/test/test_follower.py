@@ -302,3 +302,31 @@ def test_path_end_decision():
     assert d(to_goal=0.2, to_end=0.02, has_heading=True, waited=1.0) == "wait"
     assert d(to_goal=0.2, to_end=0.02, has_heading=True, waited=2.0) == "abort"
 
+
+def test_braking_takes_room():
+    """At 0.45 m/s with a wall 8 cm in front, stopping is not safe: at 1 m/s^2 the robot
+    needs ~10 cm. Checked as an instant change (no velocity given), it was."""
+    from sar_navigation.follower import is_safe
+    pts = wall(CFG.length / 2 + 0.08, -0.5, CFG.length / 2 + 0.08, 0.5)
+    assert trajectory_clearance(pts, 0.0, 0.0, 0.0, CFG) == pytest.approx(0.08, abs=0.005)
+    assert trajectory_clearance(pts, 0.0, 0.0, 0.0, CFG, velocity=(0.45, 0.0, 0.0)) < 0.005
+    assert is_safe(pts, 0.0, 0.0, 0.0, CFG)
+    assert not is_safe(pts, 0.0, 0.0, 0.0, CFG, velocity=(0.45, 0.0, 0.0))
+    # Standing still, the same stop is fine; and 20 cm is enough room to brake from 0.45.
+    assert is_safe(pts, 0.0, 0.0, 0.0, CFG, velocity=(0.0, 0.0, 0.0))
+    far = wall(CFG.length / 2 + 0.20, -0.5, CFG.length / 2 + 0.20, 0.5)
+    assert is_safe(far, 0.0, 0.0, 0.0, CFG, velocity=(0.45, 0.0, 0.0))
+
+
+def test_a_command_must_leave_room_to_brake():
+    """Driving at 0.5 m/s toward a wall 0.6 m ahead: holding full speed for the horizon
+    (0.3 m) passes an instant check, but then ~12 cm of braking won't fit. With the velocity
+    known the follower slows down instead (and never chooses a command it can't stop from)."""
+    pts = wall(CFG.length / 2 + 0.45, -1.0, CFG.length / 2 + 0.45, 1.0)
+    path = straight_path(0.0, 3.0)
+    fast, _ = follow(path, (0.0, 0.0, 0.0), pts, CFG)
+    assert fast.vx == pytest.approx(CFG.max_speed, abs=1e-6)
+    v0 = (0.5, 0.0, 0.0)
+    cmd, _ = follow(path, (0.0, 0.0, 0.0), pts, CFG, velocity=v0)
+    assert not cmd.blocked and cmd.vx < CFG.max_speed - 1e-6
+    assert trajectory_clearance(pts, cmd.vx, cmd.vy, cmd.wz, CFG, v0) >= CFG.margin

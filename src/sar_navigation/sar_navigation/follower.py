@@ -24,7 +24,10 @@ Every cycle, `follow()`:
    corners first); then sliding 45 degrees either side of the wish; finally, if the heading
    is far off, turning on the spot as fast as allowed;
 4. **check**: each candidate is held for `horizon` seconds; at every `dt` along it, the
-   footprint (plus `margin`) must not contain a LiDAR point. If the robot is already closer
+   footprint (plus `margin`) must not contain a LiDAR point. With the robot's velocity
+   known, the candidate is reached from it at the drive's acceleration limit and braked
+   from after the horizon (`trajectory_clearance`): the robot can't stop at once, and a
+   stop checked as instant let it reach a wall end. If the robot is already closer
    than `margin` to something (it squeezed through a gap), a candidate is still fine as long
    as it never gets closer than it is now;
 5. the **first candidate that passes** is the command;
@@ -111,6 +114,11 @@ class FollowerConfig:
     near_max_speed: float = 0.15      # m/s
     spin_heading_error: float = 1.2   # rad; above this, turning on the spot is a candidate
     horizon: float = 0.6              # s each candidate is projected ahead
+    # The drive's acceleration limit (the simulator's MecanumDrive: 1 m/s^2; turning, from the
+    # recorded runs, ~1 rad/s^2). Used when the current velocity is known: a command is checked
+    # as reached from it at this rate, then braked from (trajectory_clearance).
+    accel: float = 1.0                # m/s^2
+    turn_accel: float = 1.0           # rad/s^2
     dt: float = 0.1                   # s between checked poses
     check_radius: float = 1.0         # m; LiDAR points farther than this are ignored
     # Gap mode
@@ -215,22 +223,52 @@ def footprint_clearance(points, cfg, pose=(0.0, 0.0, 0.0)):
     return float(np.hypot(dx, dy).min())
 
 
-def trajectory_clearance(points, vx, vy, wz, cfg):
-    """Smallest footprint clearance over the poses reached holding (vx, vy, wz)."""
+def _step(x, y, th, vx, vy, wz, dt):
+    """Exact constant-twist motion over dt (velocities in the moving robot frame)."""
+    if abs(wz) > 1e-6:
+        th2 = th + wz * dt
+        x += (vx * (math.sin(th2) - math.sin(th)) + vy * (math.cos(th2) - math.cos(th))) / wz
+        y += (-vx * (math.cos(th2) - math.cos(th)) + vy * (math.sin(th2) - math.sin(th))) / wz
+        return x, y, th2
+    c, s = math.cos(th), math.sin(th)
+    return x + (c * vx - s * vy) * dt, y + (s * vx + c * vy) * dt, th
+
+
+def _ramp(v, target, rate):
+    return v + max(-rate, min(rate, target - v))
+
+
+def trajectory_clearance(points, vx, vy, wz, cfg, velocity=None):
+    """Smallest footprint clearance over the poses reached holding (vx, vy, wz) for
+    `horizon` s.
+
+    velocity: the robot's current (vx, vy, wz), or None for an instant change. Given, the
+    robot gets there the way it really does: from `velocity` toward the command at `accel` /
+    `turn_accel` (the drive's limit), held to the horizon, then **braking** to a stop at the
+    same rate, so whatever is chosen, a stop that keeps clear is still possible after it.
+    Without this the robot came within 2 and 6 mm of a wall end: checked as instant, a stop
+    at 7 cm took 0.4 s and the 7 cm at 0.45 m/s (generated mazes 3 and 4)."""
     x = y = th = 0.0
     worst = math.inf
-    for _ in range(int(round(cfg.horizon / cfg.dt))):
-        # Exact constant-twist motion (velocities are in the moving robot frame).
-        if abs(wz) > 1e-6:
-            th2 = th + wz * cfg.dt
-            x += (vx * (math.sin(th2) - math.sin(th)) + vy * (math.cos(th2) - math.cos(th))) / wz
-            y += (-vx * (math.cos(th2) - math.cos(th)) + vy * (math.sin(th2) - math.sin(th))) / wz
-            th = th2
-        else:
-            c, s = math.cos(th), math.sin(th)
-            x += (c * vx - s * vy) * cfg.dt
-            y += (s * vx + c * vy) * cfg.dt
+    n = int(round(cfg.horizon / cfg.dt))
+    if velocity is None:
+        for _ in range(n):
+            x, y, th = _step(x, y, th, vx, vy, wz, cfg.dt)
+            worst = min(worst, footprint_clearance(points, cfg, (x, y, th)))
+        return worst
+    v = [float(c) for c in velocity]
+    rates = (cfg.accel * cfg.dt, cfg.accel * cfg.dt, cfg.turn_accel * cfg.dt)
+    target = (vx, vy, wz)
+    k = 0
+    while k < n or any(abs(c) > 1e-6 for c in v):
+        if k == n:
+            target = (0.0, 0.0, 0.0)                        # horizon over: brake
+        new = [_ramp(v[i], target[i], rates[i]) for i in range(3)]
+        mid = [(a + b) / 2 for a, b in zip(v, new)]
+        x, y, th = _step(x, y, th, *mid, cfg.dt)
+        v = new
         worst = min(worst, footprint_clearance(points, cfg, (x, y, th)))
+        k += 1
     return worst
 
 
@@ -393,18 +431,20 @@ def needed(now, vx, vy, cfg):
     return need if now >= need else max(min(now, need) - 0.002, 0.005)
 
 
-def is_safe(points, vx, vy, wz, cfg):
+def is_safe(points, vx, vy, wz, cfg, velocity=None):
     """Whether holding (vx, vy, wz) keeps the needed clearance (`needed`): the same test
-    `follow()` applies to its candidates."""
+    `follow()` applies to its candidates (velocity: as in trajectory_clearance)."""
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
     if len(pts):
         pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= cfg.check_radius]
     now = footprint_clearance(pts, cfg)
-    return trajectory_clearance(pts, vx, vy, wz, cfg) >= needed(now, vx, vy, cfg)
+    return trajectory_clearance(pts, vx, vy, wz, cfg, velocity) >= needed(now, vx, vy, cfg)
 
 
-def follow(path, pose, points, cfg=None, start_index=0):
-    """One control step. Returns (Command, nearest path index to start from next time)."""
+def follow(path, pose, points, cfg=None, start_index=0, velocity=None):
+    """One control step. Returns (Command, nearest path index to start from next time).
+    velocity: the robot's current (vx, vy, wz) in its frame, for the checks (see
+    trajectory_clearance); None: commands are checked as if reached at once."""
     cfg = cfg or FollowerConfig()
     path = np.asarray(path, dtype=float)
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
@@ -463,7 +503,7 @@ def follow(path, pose, points, cfg=None, start_index=0):
     options = candidates(direction, speed, wz, heading_error, cfg, close_dirs)
     if abs(heading_error) > cfg.align_first_error:
         wish = options[0]
-        if trajectory_clearance(pts, wish[0], wish[1], wish[2], cfg) < cfg.tight:
+        if trajectory_clearance(pts, wish[0], wish[1], wish[2], cfg, velocity) < cfg.tight:
             options = [o for o in options if o[3] == "line up"] + options
     gap = find_gap(path, index, pose, pts, cfg)
     if gap is not None:
@@ -477,11 +517,11 @@ def follow(path, pose, points, cfg=None, start_index=0):
     for vx, vy, w, label in options:
         if tight and not can_go_on(pts, vx, vy, w, direction, cfg, need, heading_error):
             continue                                        # a turn that leaves it stuck
-        if trajectory_clearance(pts, vx, vy, w, cfg) >= needed(now, vx, vy, cfg):
+        if trajectory_clearance(pts, vx, vy, w, cfg, velocity) >= needed(now, vx, vy, cfg):
             return Command(vx, vy, w, carrot=carrot, reason=label, clearance=now,
                            gap=gap), index
     tried = ", ".join(
-        f"{label}: {100 * trajectory_clearance(pts, vx, vy, w, cfg):.1f}"
+        f"{label}: {100 * trajectory_clearance(pts, vx, vy, w, cfg, velocity):.1f}"
         for vx, vy, w, label in candidates(direction, speed, wz, heading_error, cfg,
                                            close_dirs)[::3])
     return Command(blocked=True, carrot=carrot, clearance=now, gap=gap,

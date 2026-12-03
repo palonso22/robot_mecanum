@@ -8,8 +8,8 @@ Per goal:
 - asks Nav2's planner (`compute_path_to_pose`, Smac 2D on the global costmap) for a path,
   again every `replan_period_s` (the map grows while the robot drives);
 - every cycle: robot pose from TF (map -> base_footprint), the latest /scan as points in the
-  robot frame (laser mount from TF), `follower.follow()` -> /cmd_vel, with a limit on how
-  fast the command may change;
+  robot frame (laser mount from TF), its velocity from /odom, `follower.follow()` ->
+  /cmd_vel, with a limit on how fast the command may change;
 - within `goal_tolerance` of the goal, **turns in place** to the goal's heading (within
   `yaw_tolerance`; every turn command checked against the LiDAR like the rest), then
   **succeeds**. Turning blocked for `blocked_patience_s`, or longer than `turn_timeout_s`:
@@ -40,6 +40,7 @@ import time
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Point, PoseStamped, Twist
+from nav_msgs.msg import Odometry
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -99,6 +100,11 @@ class NavigatorNode(Node):
         self.mount = None                                   # laser (x, y, yaw) on the robot
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data,
                                  callback_group=self.group)
+        # The robot's velocity (base frame, wheel odometry): commands are checked as reached
+        # from it at the drive's acceleration limit, then braked from (follower).
+        self.velocity = None
+        self.create_subscription(Odometry, p("odom_topic", "/odom"), self.on_odom, 10,
+                                 callback_group=self.group)
         self.cmd_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.marker_pub = self.create_publisher(MarkerArray, "/nav/markers", 10)
         self.planner = ActionClient(self, ComputePathToPose, "compute_path_to_pose",
@@ -129,6 +135,10 @@ class NavigatorNode(Node):
         mx, my, myaw = self.mount
         x, y = r[ok] * np.cos(a[ok] + myaw), r[ok] * np.sin(a[ok] + myaw)
         self.points = np.stack([mx + x, my + y], 1)
+
+    def on_odom(self, msg):
+        v = msg.twist.twist
+        self.velocity = (v.linear.x, v.linear.y, v.angular.z)
 
     def pose(self):
         try:
@@ -252,7 +262,7 @@ class NavigatorNode(Node):
                                              f"{self.turn_timeout:.0f} s")
                 wz = math.copysign(min(self.final_turn_speed, max(0.2, 1.5 * abs(err))), err)
                 smoothed = self.smooth((0.0, 0.0, wz), cmd_prev, period)
-                if not is_safe(self.points, *smoothed, self.cfg):
+                if not is_safe(self.points, *smoothed, self.cfg, self.velocity):
                     smoothed = (0.0, 0.0, 0.0)
                     blocked_since = blocked_since or t
                     if t - blocked_since > self.blocked_patience:
@@ -264,7 +274,8 @@ class NavigatorNode(Node):
                 self.publish_cmd(*cmd_prev)
                 continue
 
-            cmd, index = follow(state["path"], pose, self.points, self.cfg, index)
+            cmd, index = follow(state["path"], pose, self.points, self.cfg, index,
+                                self.velocity)
             recent.append(cmd.reason.split(" (")[0] if not cmd.blocked else "blocked")
             self.publish_markers(cmd, pose)
             if math.hypot(pose[0] - progress[1][0], pose[1] - progress[1][1]) \
@@ -306,7 +317,7 @@ class NavigatorNode(Node):
             # The smoothed command is a blend of the last one and the checked one: check it
             # too (near a wall the blend can be the unsafe one). If it fails, stop this
             # cycle; the next one starts again from standstill toward the checked command.
-            if not is_safe(self.points, *smoothed, self.cfg):
+            if not is_safe(self.points, *smoothed, self.cfg, self.velocity):
                 smoothed = (0.0, 0.0, 0.0)
             cmd_prev = smoothed
             self.publish_cmd(*cmd_prev)
