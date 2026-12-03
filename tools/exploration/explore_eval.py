@@ -16,7 +16,11 @@ optionally the launch log, for the explorer's own summary lines. Reports:
   ground-truth pose) and a true wall, over the whole run. Below 0 = it hit a wall. With
   --world, measured against the world's exact panels, posts and boxes; otherwise against
   the reference map's 5 cm wall cells, which makes it up to a few cm pessimistic;
-- **SLAM ATE** of map -> base_footprint (through the recorded TF) against ground truth;
+- **collisions** (Stage 8): with --world, every stretch of the run (sampled every 0.1 s)
+  where the footprint overlaps a true wall or object is one collision; also the time in
+  contact. Only the footprint rectangle is checked (a wheel outside it isn't);
+- **SLAM ATE** of map -> base_footprint (through the recorded TF) against ground truth, and
+  **lost time**: how long the SLAM pose was more than `--lost` (0.2 m) off;
 - from the log, if given: time to "mapping complete", distance driven, goals sent,
   blacklisted goals.
 
@@ -82,7 +86,8 @@ def world_obstacles(world_path, step=0.005):
     convention) and model://wooden_joint (a 0.01 m radius post) or metal_joint (0.02 m
     square: taken as the same point) included by the world's maze model, as points along their centre
     line; their half thickness, 0.01 m, is subtracted from distances. Boxes: the outline of
-    every cuadrado_* link (0.25 x 0.25 m). All in the world frame.
+    every link with a box or cylinder collision (the official worlds' cuadrado_* boxes; in
+    generated worlds also every wall, window part and distractor). All in the world frame.
     """
     import xml.etree.ElementTree as ET
     models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(world_path))),
@@ -115,28 +120,59 @@ def world_obstacles(world_path, step=0.005):
                 walls.append(np.stack([px + s_ * t, py - c * t], 1))
             elif kind in ("wooden_joint", "metal_joint"):
                 walls.append(np.array([[px, py]]))
-    for link in world.iter("link"):
-        if link.get("name", "").startswith("cuadrado_"):
-            x, y = (float(v) for v in link.findtext("pose").split()[:2])
-            t = np.arange(-0.125, 0.125 + 1e-9, step)
-            e = np.full_like(t, 0.125)
-            boxes.append(np.concatenate([np.stack([x + t, y + e], 1), np.stack([x + t, y - e], 1),
-                                         np.stack([x + e, y + t], 1), np.stack([x - e, y + t], 1)]))
+    for model in world.iter("model"):
+        mpose = pose(model)
+        for link in model.findall("link"):
+            geo = link.find("collision/geometry")
+            if geo is None:
+                continue
+            lx, ly, lyaw = compose(mpose, pose(link))
+            if geo.find("box") is not None:
+                sx, sy = (float(v) for v in geo.findtext("box/size").split()[:2])
+                tx = np.arange(-sx / 2, sx / 2 + 1e-9, step)
+                ty = np.arange(-sy / 2, sy / 2 + 1e-9, step)
+                local = np.concatenate([
+                    np.stack([tx, np.full_like(tx, sy / 2)], 1),
+                    np.stack([tx, np.full_like(tx, -sy / 2)], 1),
+                    np.stack([np.full_like(ty, sx / 2), ty], 1),
+                    np.stack([np.full_like(ty, -sx / 2), ty], 1)])
+            elif geo.find("cylinder") is not None:
+                r = float(geo.findtext("cylinder/radius"))
+                a = np.arange(0, 2 * math.pi, step / r)
+                local = np.stack([r * np.cos(a), r * np.sin(a)], 1)
+            else:
+                continue
+            c, s_ = math.cos(lyaw), math.sin(lyaw)
+            boxes.append(local @ np.array([[c, s_], [-s_, c]]) + (lx, ly))
+    if not walls:
+        walls.append(np.empty((0, 2)))
     return np.concatenate(walls), (np.concatenate(boxes) if boxes else np.empty((0, 2)))
 
 
 def clearance_exact(gt, world_path, every=0.1):
-    """Like clearance(), against the world's exact walls (0.01 m half thickness) and boxes."""
+    """Like clearance(), against the world's exact walls (0.01 m half thickness) and boxes.
+    Returns (sample indices, clearance, contact): contact = a wall or object point inside
+    the footprint (the clearance only reaches 0 then: it is measured edge to edge)."""
     walls, boxes = world_obstacles(world_path)
-    trees = [(cKDTree(walls), 0.01)] + ([(cKDTree(boxes), 0.0)] if len(boxes) else [])
+    trees = (([(cKDTree(walls), 0.01)] if len(walls) else [])
+             + ([(cKDTree(boxes), 0.0)] if len(boxes) else []))
     keep = np.unique(np.searchsorted(gt.t, np.arange(gt.t[0], gt.t[-1], every)))
     outline = footprint_outline()
     out = np.empty(len(keep))
+    contact = np.zeros(len(keep), bool)
+    reach = math.hypot(*FOOTPRINT) / 2 + 0.02
     for n, k in enumerate(keep):
         c, s_ = math.cos(gt.yaw[k]), math.sin(gt.yaw[k])
         pts = outline @ np.array([[c, s_], [-s_, c]]) + (gt.x[k], gt.y[k])
         out[n] = min(tree.query(pts)[0].min() - r for tree, r in trees)
-    return keep, out
+        for tree, r in trees:
+            near = tree.data[tree.query_ball_point((gt.x[k], gt.y[k]), reach)]
+            if len(near):
+                d = near - (gt.x[k], gt.y[k])
+                lx, ly = d @ np.array([c, s_]), d @ np.array([-s_, c])   # robot frame
+                contact[n] |= bool(np.any((np.abs(lx) < FOOTPRINT[0] / 2 + r)
+                                          & (np.abs(ly) < FOOTPRINT[1] / 2 + r)))
+    return keep, out, contact
 
 
 def coverage(data, res, origin, ref_img, ref_res, ref_origin, start=(0.0, 0.0)):
@@ -185,6 +221,8 @@ def main(argv=None):
     parser.add_argument("--world", help="the .world file: clearance against its exact walls "
                         "and boxes instead of the 5 cm reference map (walls there look up to "
                         "a cell thicker than the real 2 cm panels)")
+    parser.add_argument("--lost", type=float, default=0.2,
+                        help="m of SLAM pose error from which the robot counts as lost")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
 
@@ -198,15 +236,26 @@ def main(argv=None):
     slam = read_tf_trajectory(args.run, "map", "base_footprint")
     ate_first, ate_best = ate(slam, gt, "first"), ate(slam, gt, "best")
     if args.world:
-        keep, clear = clearance_exact(gt, args.world)
+        keep, clear, contact = clearance_exact(gt, args.world)
     else:
         keep, clear = clearance(gt, ref_img, ref_res, ref_origin)
+        contact = clear < 0.0
     cov, reachable, unmapped = coverage(data, res, origin, ref_img, ref_res, ref_origin,
                                         (gt.x[0], gt.y[0]))
     quality = score(data >= 65, (data >= 0) & (data < 25), data >= 0, res, origin,
                     ref_img, ref_res, ref_origin)
     log = parse_log(args.log)
     worst = keep[int(np.argmin(clear))]
+    # Collisions (meaningful with --world): runs of samples, 0.1 s apart, in contact.
+    collisions = int(np.sum(contact[1:] & ~contact[:-1]) + contact[0]) if len(contact) else 0
+    collision_at = [[float(gt.x[keep[i]]), float(gt.y[keep[i]])]
+                    for i in np.nonzero(contact & ~np.concatenate([[False], contact[:-1]]))[0]]
+    # Lost: SLAM pose further than --lost from ground truth (at the SLAM pose's times).
+    gx = np.interp(slam.t, gt.t, gt.x)
+    gy = np.interp(slam.t, gt.t, gt.y)
+    err = np.hypot(slam.x - gx, slam.y - gy)
+    dt = np.diff(slam.t, append=slam.t[-1])
+    lost_s = float(dt[err > args.lost].sum())
 
     summary = {
         "run": name,
@@ -217,6 +266,12 @@ def main(argv=None):
         "min_clearance_m": float(clear.min()),
         "min_clearance_at": [float(gt.x[worst]), float(gt.y[worst])],
         "time_below_5cm_s": float((clear < 0.05).sum() * 0.1),
+        "time_below_2cm_s": float((clear < 0.02).sum() * 0.1),
+        "collisions": collisions,
+        "collision_at": collision_at,
+        "time_in_contact_s": float(contact.sum() * 0.1),
+        "lost_s": lost_s,
+        "slam_max_error_m": float(err.max()),
         "gt_distance_m": float(gt.path_length()[-1]),
         "ate_first_m": ate_first["rmse_m"],
         "ate_best_m": ate_best["rmse_m"],

@@ -1,7 +1,10 @@
 """Score reported victims against a world's true boxes. No ROS.
 
 The worlds (`*_victimas.world`) hold red boxes `cuadrado_rojo_*` (victims) and boxes of other
-colours `cuadrado_*` (false victims), as links with a pose in the world frame. The robot
+colours `cuadrado_*` (false victims), as links with a pose in the world frame. Generated
+worlds (Stage 8, tools/worlds/make_maze.py) add red things that aren't victims,
+`distractor_rojo_<kind>_*` (cylinder, big or small box, poster): also false victims, so a
+victim reported on one is scored "false victim distractor_rojo_cilindro_1", not "nothing". The robot
 reports victims in its map frame, which is the world frame when SLAM starts at the spawn
 pose (the origin); SLAM drift can rotate it a little, so `align()` offers the best-fit
 rigid transform from the SLAM trajectory to ground truth, to tell tracker error from SLAM
@@ -23,14 +26,15 @@ FALSE_RADIUS = 0.5         # m, a reported victim this close to another box "is"
 
 
 def world_boxes(world_path):
-    """[(name, x, y, is_victim)] of every cuadrado_* link in the world (world frame)."""
+    """[(name, x, y, is_victim)] of every cuadrado_* and distractor_* link in the world
+    (world frame)."""
     root = ET.parse(world_path).getroot()
     out = []
     for model in root.iter("model"):
         mpose = [float(v) for v in (model.findtext("pose") or "0 0 0 0 0 0").split()]
         for link in model.findall("link"):
             name = link.get("name", "")
-            if not name.startswith("cuadrado_"):
+            if not name.startswith(("cuadrado_", "distractor_")):
                 continue
             x, y = (float(v) for v in link.findtext("pose").split()[:2])
             c, s = math.cos(mpose[5]), math.sin(mpose[5])

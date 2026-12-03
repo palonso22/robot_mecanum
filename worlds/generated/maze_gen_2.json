@@ -1,0 +1,215 @@
+{
+ "name": "maze_gen_2",
+ "seed": 2,
+ "rows": 7,
+ "cols": 7,
+ "loops": 0.15,
+ "start": [
+  0.0,
+  0.0
+ ],
+ "windows": [
+  [
+   "h",
+   2,
+   5
+  ],
+  [
+   "h",
+   3,
+   5
+  ],
+  [
+   "h",
+   5,
+   5
+  ],
+  [
+   "h",
+   6,
+   4
+  ]
+ ],
+ "objects": [
+  {
+   "name": "cuadrado_rojo_1",
+   "kind": "box",
+   "colour": "red",
+   "size": [
+    0.25,
+    0.25,
+    0.3
+   ],
+   "cell": [
+    1,
+    4
+   ],
+   "x": 4.2797,
+   "y": 1.145,
+   "yaw": 0.12320708403045932,
+   "victim": true
+  },
+  {
+   "name": "cuadrado_rojo_2",
+   "kind": "box",
+   "colour": "red",
+   "size": [
+    0.25,
+    0.25,
+    0.3
+   ],
+   "cell": [
+    1,
+    2
+   ],
+   "x": 1.7325,
+   "y": 1.1626,
+   "yaw": 0.11243727348583604,
+   "victim": true
+  },
+  {
+   "name": "cuadrado_rojo_3",
+   "kind": "box",
+   "colour": "red",
+   "size": [
+    0.25,
+    0.25,
+    0.3
+   ],
+   "cell": [
+    3,
+    3
+   ],
+   "x": 2.8846,
+   "y": 3.3235,
+   "yaw": 0.2688565453627845,
+   "victim": true
+  },
+  {
+   "name": "cuadrado_azul_1",
+   "kind": "box",
+   "colour": "blue",
+   "size": [
+    0.25,
+    0.25,
+    0.3
+   ],
+   "cell": [
+    6,
+    5
+   ],
+   "x": 5.0688,
+   "y": 6.2958,
+   "yaw": 0.2246659619796179,
+   "victim": false
+  },
+  {
+   "name": "cuadrado_azul_2",
+   "kind": "box",
+   "colour": "blue",
+   "size": [
+    0.25,
+    0.25,
+    0.3
+   ],
+   "cell": [
+    1,
+    5
+   ],
+   "x": 4.6905,
+   "y": 0.9576,
+   "yaw": -0.048146672606551866,
+   "victim": false
+  },
+  {
+   "name": "distractor_rojo_cilindro_1",
+   "kind": "cylinder",
+   "colour": "red",
+   "size": [
+    0.24,
+    0.24,
+    0.3
+   ],
+   "cell": [
+    6,
+    0
+   ],
+   "x": 0.1836,
+   "y": 5.712,
+   "yaw": 0.102336775020276,
+   "victim": false
+  },
+  {
+   "name": "distractor_rojo_grande_1",
+   "kind": "box",
+   "colour": "red",
+   "size": [
+    0.4,
+    0.4,
+    0.3
+   ],
+   "cell": [
+    2,
+    2
+   ],
+   "x": 2.248,
+   "y": 1.8645,
+   "yaw": -0.24247683382009008,
+   "victim": false
+  },
+  {
+   "name": "distractor_rojo_chico_1",
+   "kind": "box",
+   "colour": "red",
+   "size": [
+    0.12,
+    0.12,
+    0.12
+   ],
+   "cell": [
+    3,
+    2
+   ],
+   "x": 2.1934,
+   "y": 2.6405,
+   "yaw": 0.2604781912180841,
+   "victim": false
+  },
+  {
+   "name": "distractor_rojo_poster_1",
+   "kind": "poster",
+   "colour": "red",
+   "size": [
+    0.004,
+    0.3,
+    0.25
+   ],
+   "cell": [
+    4,
+    6
+   ],
+   "x": 5.8662,
+   "y": 3.513,
+   "yaw": -1.5707963267948966,
+   "victim": false
+  },
+  {
+   "name": "distractor_rojo_poster_2",
+   "kind": "poster",
+   "colour": "red",
+   "size": [
+    0.004,
+    0.3,
+    0.25
+   ],
+   "cell": [
+    3,
+    0
+   ],
+   "x": -0.487,
+   "y": 3.2132,
+   "yaw": 3.141592653589793,
+   "victim": false
+  }
+ ]
+}

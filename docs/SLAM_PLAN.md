@@ -32,7 +32,7 @@ Starting point (branch `slam`, commit `0d6f278`): simulator, robot description a
 | 5. Navigation and frontier exploration | done, `ideal` wheels: Nav2 on the live map, frontier explorer maps maze_1 and maze_3 on its own and returns to the start: [notes/stage5_navigation_exploration.md](../notes/stage5_navigation_exploration.md) |
 | 6. Victim detection | Done: detector, tracker and live node with camera + LiDAR fusion (live: 7/8 victims over 3 worlds, 0 false; the miss seen from one viewpoint only); navigation in the box worlds with our own LiDAR-checked navigator: [notes/stage6_victim_detection.md](../notes/stage6_victim_detection.md) |
 | 7. Mission | 7a (inspection) done: 8/8 victims, 0 false, 0 blocked on maze_1/2/3; 7b (camera coverage) done: 97-99 % of the floor seen, 10/10 victims on maze_1-4; 7c done: ICP fix (maze_3's drift: 12.9 -> 0.5 cm victim error), victims follow loop closures, time limit and `expected_victims` tested live, 10/10 victims, 0 false, home in 155-168 s: [notes/stage7_mission.md](../notes/stage7_mission.md) |
-| 8. Evaluation on many mazes | not started |
+| 8. Evaluation on many mazes, tuning | started: plan agreed (generator, metrics, baseline, offline tuning, check on unseen mazes) |
 
 ## What the simulator gives us (verified)
 
@@ -263,20 +263,37 @@ viewpoint only), back at the start, also when a time limit runs out.
   error, mission time and distance, floor seen by the camera, inspections (useful or not),
   back at the start. Write-up: `notes/stage7_mission.md`.
 
-### Stage 8 — Evaluation on many mazes (ongoing)
+### Stage 8 — Evaluation on many mazes, and parameter tuning
 
-- `tools/eval/victims.py`: reads `cuadrado_rojo_*` (victims) and every other object
-  (distractors) from the `.world`, matches reported victims (within 0.25 m / 0.5 m), and
-  prints true positives, misses, false positives, and how many false positives were a
-  distractor (detector fooled) vs nothing (noise).
-- Worlds: the 5 official mazes, and harder generated ones. Copy `practica/mundos/`
-  (`escenario.py`, `generar_laberintos.py`, `generar_complicado.py`, `laberinto_complicado`)
-  from `jar_challenge` into `worlds/`; `jar_bringup/sim.launch.py` accepts an absolute world
-  path.
-- Run each world with `motion_profile:=stress motion_bias:=true` too (drift is where SLAM
-  earns its keep), and with both SLAMs.
-- Optional improvement: fuse wheels + IMU with `robot_localization` (EKF) to give SLAM a
-  better initial guess on mecanum slip, and measure the effect with `ate.py`.
+Agreed 2026-12-02. Ours only (no slam_toolbox: Stage 4 stays optional).
+
+1. **Maze generator** (our own, `tools/worlds/`; jar_challenge only as an idea): random
+   mazes on the 1 m plywood-panel grid, bigger than the official ones (7x7, 8x8) and with
+   loops (loop closure has to work); **windows** 0.21-0.45 m above the floor (above the
+   LiDAR beam at 0.181 m: the LiDAR sees a wall, the camera, at 0.109 m, glimpses through);
+   **hard distractors**: red objects that aren't victim boxes (red cylinders, a red box of
+   the wrong size, a red poster on a wall) and boxes of other colours; victims and
+   distractors in reachable cells. Writes the `.world`, the ground-truth wall map and the
+   victim list; every maze rebuilt from its seed.
+2. **Evaluation** (`tools/eval/`): runs a list of mazes and writes one CSV row per run:
+   - victims: recall, false victims, position error; distractors reported as victims;
+   - SLAM: mean / max pose error against ground truth, wrong loop closures, wall precision;
+   - mission: time back home, home reached, distance driven, inspections given up;
+   - safety: closest distance to a wall, time under 5 cm, times blocked, and **collisions**:
+     offline, from the ground-truth path, the footprint (0.32 x 0.22 m) overlapping a true
+     wall or object (generated worlds: from their .json); each contact one event, plus time
+     in contact;
+   - one score to rank parameter sets: victims found - false victims - 0.5 x collisions
+     (two collisions cost as much as a missed victim) - a small penalty for time under 2 cm
+     (near misses); not getting home is a failure; time only breaks ties.
+3. **Baseline**: current parameters on ~10 generated mazes, ideal odometry and
+   `motion_profile:=stress motion_bias:=true`.
+4. **Tuning**: a live run takes ~15 min (simulation at ~0.19x), so tune offline where the
+   recordings allow: SLAM (keyframes, ICP gates, normal check, loop closure) by replaying the
+   recorded scans; perception (detector gates, tracker, votes) by replaying camera + LiDAR;
+   then a small live sweep of mission / navigation parameters (speed, clearances,
+   inspection margin, search, time-limit estimate).
+5. **Check** the tuned parameters on mazes not used for tuning (no overfitting).
 
 ## Reuse
 
@@ -289,7 +306,7 @@ From this branch:
   rosdep.
 
 From `jar_challenge` (copy, not code we depend on):
-- `practica/mundos/*` world generators and `laberinto_complicado` (Stage 8).
+- Not used: its world generators (Stage 8 has its own, `tools/worlds/`).
 - Ideas, not code: the step-function mission pattern, `tools/mundos.py`'s way of reading
   victims from a `.world`, the Nav2 parameter values in `src/equipo_jar/params/nav2.yaml`
   (Smac 2D + RPP tuned for this robot) as a starting point for `sar_bringup/config/nav2.yaml`
