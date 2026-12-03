@@ -1,0 +1,7 @@
+run,world,odometry,tag,victims,found,missed,false_distractor,false_nothing,duplicates,victim_error_cm,home,mapping_s,back_s,driven_m,min_clearance_cm,below_2cm_s,below_5cm_s,collisions,contact_s,slam_mean_cm,slam_max_cm,lost_s,wall_precision,coverage,score,failed
+s8_cylinder_2_ideal,maze_gen_2,ideal,cylinder,3,3,0,1,0,0,0.6,True,148,232,63.1,1.2,0.3,25.4,0,0.0,1.3,3.4,0.0,0.949,0.992,1.99,False
+s8_cylinder_2_stress,maze_gen_2,stress+bias,cylinder,3,2,1,1,0,0,0.2,True,160,250,65.1,2.6,0.0,23.7,0,0.0,0.7,2.6,0.0,0.954,0.99,1.0,False
+s8_cylinder_3_ideal,maze_gen_3,ideal,cylinder,3,3,0,1,0,0,0.9,True,161,170,45.8,2.5,0.0,11.5,0,0.0,1.1,2.0,0.0,0.946,0.991,2.0,False
+s8_cylinder_3_stress,maze_gen_3,stress+bias,cylinder,3,3,0,0,0,0,2.8,True,183,202,54.6,3.0,0.0,7.7,0,0.0,2.1,10.2,0.0,0.945,0.991,3.0,False
+s8_cylinder_4_ideal,maze_gen_4,ideal,cylinder,3,3,0,2,0,0,2.2,True,194,223,58.4,2.5,0.0,15.9,0,0.0,1.6,3.8,0.0,0.937,0.992,1.0,False
+s8_cylinder_4_stress,maze_gen_4,stress+bias,cylinder,3,3,0,1,0,0,0.4,True,193,264,63.6,1.9,0.3,33.6,0,0.0,1.6,7.7,0.0,0.927,0.993,1.99,False

@@ -9,7 +9,13 @@ corner, standing in front of whatever is behind it. `find_boxes()`:
    where points spread out) or a ray has no return;
 2. keeps **box-shaped** clusters: at least `min_points`; a straight face (one side) or an L
    (two sides meeting at a corner), each side at most `max_side`, the whole cluster at least
-   `min_extent` across (a 2 cm wall tip seen end-on is smaller);
+   `min_extent` across (a 2 cm wall tip seen end-on is smaller); and **not round** (Stage
+   8): a cluster that fits a circle of radius `round_min_radius`-`round_max_radius` within
+   `round_max_rms` is a cylinder, whose arc otherwise passes as an L within
+   `line_tolerance` (generated mazes: a red cylinder was confirmed as a victim in 4 of 6
+   runs). Measured on those runs: 88 % of the cylinder's clusters are round by this test,
+   1.1 % of the victim boxes' (a box corner fits a circle to ~17 mm); at 6 mm, 84 % and
+   0.5 %, but the clusters left (6-7 mm) still confirmed it once;
 3. keeps **foreground** ones: past at least one end the scan is *farther* by `foreground`
    (or empty): the object stands out in front of what is behind it. Past the other end it
    may be about as far (a box beside a wall) or *nearer*: a box **partly hidden** behind a
@@ -39,6 +45,9 @@ class BoxConfig:
     foreground: float = 0.10         # m; the scan just past each end must be this much farther
     box_size: float = 0.25           # m
     max_range: float = 3.0           # m; farther clusters are too sparse to judge
+    round_min_radius: float = 0.05   # m; a cluster fitting a circle this size...
+    round_max_radius: float = 0.20
+    round_max_rms: float = 0.008     # m ... this well is round: not a box
 
 
 @dataclass
@@ -92,6 +101,23 @@ def _line_fit_error(p):
     if n < 1e-9:
         return 0.0
     return float(np.abs((p[:, 0] - a[0]) * d[1] - (p[:, 1] - a[1]) * d[0]).max() / n)
+
+
+def circle_fit(p):
+    """(radius, RMS distance of the points to the circle) of the least-squares circle."""
+    x, y = p[:, 0], p[:, 1]
+    sol, *_ = np.linalg.lstsq(np.column_stack([x, y, np.ones(len(x))]), x ** 2 + y ** 2,
+                              rcond=None)
+    cx, cy = sol[0] / 2, sol[1] / 2
+    r = math.sqrt(max(sol[2] + cx ** 2 + cy ** 2, 0.0))
+    return r, float(np.sqrt(np.mean((np.hypot(x - cx, y - cy) - r) ** 2)))
+
+
+def is_round(p, cfg):
+    if len(p) < 5:
+        return False
+    r, rms = circle_fit(p)
+    return cfg.round_min_radius <= r <= cfg.round_max_radius and rms <= cfg.round_max_rms
 
 
 def shape(p, cfg):
@@ -157,7 +183,7 @@ def find_boxes(ranges, angles, range_min, range_max, cfg=None):
         if extent < cfg.min_extent:
             continue
         kind, sides, k = shape(p, cfg)
-        if kind is None or max(sides) > cfg.max_side:
+        if kind is None or max(sides) > cfg.max_side or is_round(p, cfg):
             continue
         ends = (_beyond(r, ok, i0, -1, r[i0], cfg), _beyond(r, ok, i1, +1, r[i1], cfg))
         if "free" not in ends or ends == ("hidden", "hidden"):

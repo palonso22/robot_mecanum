@@ -108,3 +108,24 @@ def test_box_partly_hidden_behind_a_wall_edge():
     (b,) = [b for b in boxes if b.center[0] > 1.0]
     assert b.kind == "partial"
     assert b.center == pytest.approx((1.5, 0.0), abs=0.03)
+
+
+def cylinder(cx, cy, r=0.12, n=48):
+    pts = [(cx + r * math.cos(2 * math.pi * k / n), cy + r * math.sin(2 * math.pi * k / n))
+           for k in range(n)]
+    return [(pts[k], pts[(k + 1) % n]) for k in range(n)]
+
+
+def test_a_cylinder_is_not_a_box():
+    # Generated mazes: a red cylinder 0.24 m wide was confirmed as a victim. At some ranges
+    # its arc passes as an L within the 2 cm line tolerance (more often with real LiDAR
+    # noise); the round test rejects it there, and a box corner at the same place still
+    # counts.
+    scene = corridor(1.2)
+    places = [(d, y) for d in (1.0, 1.3, 1.5, 1.8, 2.2, 2.6) for y in (-0.15, 0.0, 0.1)]
+    passed = [q for q in places if run(scene + cylinder(*q), round_max_rms=0.0)]
+    assert len(passed) >= 3                                # the bug: a box without the test
+    assert all(run(scene + cylinder(*q)) == [] for q in places)
+    for q in passed:
+        boxes = run(scene + box(*q, yaw=math.radians(35)))
+        assert len(boxes) == 1, q
