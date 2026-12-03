@@ -22,9 +22,10 @@ Per goal:
   walls come from the SLAM map and are thicker than the real ones): back off up to
   `back_off_distance` toward the side with the most clearance, replan, try again; the
   second time, **abort** (the explorer then blacklists the goal);
-- **a path that ends short of the goal** (the goal in a spot the footprint doesn't fit): at
-  its end for `path_end_patience_s`, a goal with no heading within `short_goal_tolerance`
-  succeeds; otherwise the goal aborts at once instead of after `progress_timeout_s`;
+- **a path that ends short of the goal** (the goal in a spot the footprint doesn't fit;
+  `follower.path_end_decision`): at its end, a goal with no heading within
+  `short_goal_tolerance` succeeds at once; anything else, at the end for
+  `path_end_patience_s`, aborts instead of after `progress_timeout_s`;
 - a new goal preempts the current one (the old one is aborted), as in Nav2.
 
 Publishes /nav/markers: the carrot (orange), the footprint where the chosen command takes the
@@ -52,7 +53,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from sar_navigation.follower import (FollowerConfig, back_off_direction, follow, is_safe,
-                                     trajectory_clearance)
+                                     path_end_decision, trajectory_clearance)
 
 
 def _yaw(q):
@@ -69,10 +70,12 @@ class NavigatorNode(Node):
         self.replan_period = p("replan_period_s", 1.0)
         self.goal_tolerance = p("goal_tolerance", 0.15)
         # The path can end short of the goal (a frontier point in a tight spot: Smac stops
-        # where the footprint fits). At its end for `path_end_patience_s`, a goal with no
-        # heading within `short_goal_tolerance` is reached; anything else fails at once
-        # (maze_3: 30 s dithering at a path end 18 cm short of a frontier goal).
-        self.path_end_tolerance = p("path_end_tolerance", 0.05)
+        # where the footprint fits). At its end (within `path_end_tolerance`), a goal with no
+        # heading within `short_goal_tolerance` is reached at once; anything else fails after
+        # `path_end_patience_s` (maze_3: 30 s dithering at a path end 18 cm short of a
+        # frontier goal). 8 cm, not 5: in a tight corner the follower slid 3-6 cm round an
+        # end it couldn't reach (generated maze 2, 6 s), in and out of a 5 cm tolerance.
+        self.path_end_tolerance = p("path_end_tolerance", 0.08)
         self.short_goal_tolerance = p("short_goal_tolerance", 0.30)
         self.path_end_patience = p("path_end_patience_s", 2.0)
         self.yaw_tolerance = p("yaw_tolerance", 0.17)       # rad, ~10 deg
@@ -221,17 +224,17 @@ class NavigatorNode(Node):
 
             to_goal = math.hypot(gx - pose[0], gy - pose[1])
             end = state["path"][-1]
-            if turning is None and to_goal > self.goal_tolerance and math.hypot(
-                    end[0] - pose[0], end[1] - pose[1]) <= self.path_end_tolerance:
-                at_path_end = at_path_end if at_path_end is not None else t
-                if t - at_path_end >= self.path_end_patience:
-                    if gyaw is None and to_goal <= self.short_goal_tolerance:
-                        return finish("succeed", f"reached the end of the path, "
-                                                 f"{100 * to_goal:.0f} cm short of the goal")
-                    return finish("abort", f"the path ends {100 * to_goal:.0f} cm short of "
-                                           "the goal")
-            else:
-                at_path_end = None
+            decision = None if turning is not None else path_end_decision(
+                to_goal, math.hypot(end[0] - pose[0], end[1] - pose[1]), gyaw is not None,
+                0.0 if at_path_end is None else t - at_path_end, self.goal_tolerance,
+                self.path_end_tolerance, self.short_goal_tolerance, self.path_end_patience)
+            if decision == "succeed":
+                return finish("succeed", f"reached the end of the path, "
+                                         f"{100 * to_goal:.0f} cm short of the goal")
+            if decision == "abort":
+                return finish("abort", f"the path ends {100 * to_goal:.0f} cm short of "
+                                       "the goal")
+            at_path_end = (at_path_end if at_path_end is not None else t) if decision else None
             if turning is not None or to_goal <= self.goal_tolerance:
                 # At the goal: turn in place to its heading (once there, stay in this phase:
                 # turning may shift the centre a little past the tolerance).

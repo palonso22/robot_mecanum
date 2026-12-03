@@ -1,0 +1,7 @@
+run,world,odometry,tag,victims,found,missed,false_distractor,false_nothing,duplicates,victim_error_cm,home,mapping_s,back_s,driven_m,min_clearance_cm,below_2cm_s,below_5cm_s,collisions,contact_s,slam_mean_cm,slam_max_cm,lost_s,wall_precision,coverage,score,failed
+s8_pathend_2_stress,maze_gen_2,stress+bias,pathend,3,3,0,2,0,0,1.3,True,193,340,81.8,2.3,0.0,38.9,0,0.0,3.3,10.2,0.0,0.949,0.992,1.0,False
+s8_pathend_3_ideal,maze_gen_3,ideal,pathend,3,3,0,1,0,0,1.8,True,203,227,57.5,0.6,1.3,19.1,0,0.0,1.4,11.7,0.0,0.934,0.992,1.94,False
+s8_pathend_3_stress,maze_gen_3,stress+bias,pathend,3,3,0,1,0,0,1.7,True,168,181,52.7,2.9,0.0,6.7,0,0.0,1.3,5.1,0.0,0.946,0.992,2.0,False
+s8_pathend_4_ideal,maze_gen_4,ideal,pathend,3,3,0,0,0,0,0.9,True,196,231,61.6,1.8,0.4,26.5,0,0.0,1.7,4.4,0.0,0.933,0.993,2.98,False
+s8_pathend_4_stress,maze_gen_4,stress+bias,pathend,3,3,0,1,0,0,1.1,True,189,216,58.4,0.2,1.0,21.7,0,0.0,1.3,4.1,0.0,0.925,0.993,1.95,False
+s8_pathend_2_ideal,maze_gen_2,ideal,pathend,3,3,0,2,0,0,1.7,True,180,275,71.1,2.3,0.0,25.3,0,0.0,3.4,5.7,0.0,0.95,0.992,1.0,False

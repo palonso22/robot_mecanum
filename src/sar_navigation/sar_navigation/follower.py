@@ -503,3 +503,23 @@ def back_off_direction(points, cfg=None, distance=0.3, directions=8):
         if worst > 0.005 and worst > best_clear:
             best, best_clear = a, worst
     return best
+
+
+def path_end_decision(to_goal, to_end, has_heading, waited, goal_tolerance=0.15,
+                      end_tolerance=0.08, short_goal_tolerance=0.30, patience=2.0):
+    """What to do about a path that ends short of the goal (Smac stops where the footprint
+    fits): None (not at its end: follow on), "succeed", "abort" or "wait" (keep following
+    while a replan may still extend the path).
+
+    to_goal / to_end: m from the robot to the goal / to the path's end; waited: s at the end.
+    A goal with no heading (a frontier) within `short_goal_tolerance` is reached as soon as the
+    robot is at the path's end. It used to wait `patience` first, following on to an end a
+    few cm away; in a tight corner (2-3 cm to the walls, no room to turn) that end couldn't be
+    reached, the follower slid back and forth at 5 cm/s, in and out of a 5 cm tolerance, and
+    the wait kept starting over (generated maze 2: 6 s on the spot). Anything else at the
+    end for `patience`: abort (the goal can't be reached along this path)."""
+    if to_goal <= goal_tolerance or to_end > end_tolerance:
+        return None
+    if not has_heading and to_goal <= short_goal_tolerance:
+        return "succeed"
+    return "abort" if waited >= patience else "wait"

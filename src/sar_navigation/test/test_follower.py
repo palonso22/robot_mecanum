@@ -285,3 +285,20 @@ def test_needed_clearance_grows_with_speed_above_the_near_wall_speed():
     assert needed(far, 0.5, 0.0, CFG) == pytest.approx(CFG.margin + 0.1 * 0.35)
     # Already closer than needed (squeezed through a gap): don't get closer.
     assert needed(0.015, 0.1, 0.0, CFG) == pytest.approx(0.013)
+
+
+def test_path_end_decision():
+    from sar_navigation.follower import path_end_decision as d
+    # Not at the end of the path, or already at the goal: nothing to decide (follow on).
+    assert d(to_goal=0.5, to_end=0.3, has_heading=False, waited=0.0) is None
+    assert d(to_goal=0.1, to_end=0.02, has_heading=False, waited=0.0) is None
+    # A frontier goal (no heading) 15 cm away, the robot 6 cm from an end it can't reach in a
+    # tight corner: reached at once, no waiting while the follower dithers.
+    assert d(to_goal=0.15 + 1e-3, to_end=0.06, has_heading=False, waited=0.0) == "succeed"
+    # ... but not when the path ends far from it.
+    assert d(to_goal=0.4, to_end=0.02, has_heading=False, waited=0.0) == "wait"
+    assert d(to_goal=0.4, to_end=0.02, has_heading=False, waited=2.0) == "abort"
+    # A goal with a heading (an inspection pose) is never "near enough": wait, then abort.
+    assert d(to_goal=0.2, to_end=0.02, has_heading=True, waited=1.0) == "wait"
+    assert d(to_goal=0.2, to_end=0.02, has_heading=True, waited=2.0) == "abort"
+
