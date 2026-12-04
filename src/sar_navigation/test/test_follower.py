@@ -150,7 +150,9 @@ def test_turns_to_face_the_gap_before_reaching_it():
     path = np.concatenate([straight_path(0, 0.3), np.stack([np.full(20, 0.3),
                                                             np.arange(0.05, 1.05, 0.05)], 1)])
     cmd, _ = follow(path, (0.0, 0.0, 0.0), np.empty((0, 2)))
-    assert cmd.wz > 0.5
+    # Turning toward it as fast as allowed at this speed (max_turn_speed: 0.5 rad/s at 0.5 m/s;
+    # it was > 0.5 before that cap).
+    assert cmd.wz >= CFG.max_turn_speed / math.hypot(cmd.vx, cmd.vy) - 1e-9
 
 
 def test_lines_up_first_when_heading_into_a_tight_spot_at_an_angle():
@@ -330,3 +332,35 @@ def test_a_command_must_leave_room_to_brake():
     cmd, _ = follow(path, (0.0, 0.0, 0.0), pts, CFG, velocity=v0)
     assert not cmd.blocked and cmd.vx < CFG.max_speed - 1e-6
     assert trajectory_clearance(pts, cmd.vx, cmd.vy, cmd.wz, CFG, v0) >= CFG.margin
+
+
+def test_turning_is_capped_while_translating_fast():
+    """Path straight ahead, robot 60 deg off it, open space: at full speed it turns at most
+    max_turn_speed / speed (0.5 rad/s), not max_turn."""
+    path = straight_path(0.0, 3.0)
+    cmd, _ = follow(path, (0.0, 0.0, -1.05), np.empty((0, 2)), CFG)
+    v = math.hypot(cmd.vx, cmd.vy)
+    assert v == pytest.approx(CFG.max_speed, abs=1e-6)
+    assert abs(cmd.wz) <= CFG.max_turn_speed / v + 1e-9
+    assert cmd.wz > 0.3                                     # still turning toward the path
+
+
+def test_axis_side_has_hysteresis_near_walls():
+    """In a 0.5 m corridor (tight: no room for a free turn), the robot at 95 deg to the path:
+    without memory it lines up backwards (the nearer side of the axis); with memory, coming
+    from facing forward, it keeps facing forward until the error passes 90 + 20 deg."""
+    pts = np.vstack([wall(-1.0, 0.25, 3.0, 0.25), wall(-1.0, -0.25, 3.0, -0.25)])
+    path = straight_path(-1.0, 3.0)
+    pose = (0.0, 0.0, -math.radians(95))
+    local = seen_from(pts, pose)
+    plain, _ = follow(path, pose, local, CFG)
+    memory = {"backwards": False}
+    kept, _ = follow(path, pose, local, CFG, memory=memory)
+    assert memory["backwards"] is False
+    assert np.sign(kept.wz) != np.sign(plain.wz) or kept.wz == 0.0 or plain.wz == 0.0
+    pose2 = (0.0, 0.0, -math.radians(115))
+    follow(path, pose2, seen_from(pts, pose2), CFG, memory=memory)
+    assert memory["backwards"] is True
+    pose3 = (0.0, 0.0, -math.radians(80))                  # back under 90: stays backwards
+    follow(path, pose3, seen_from(pts, pose3), CFG, memory=memory)
+    assert memory["backwards"] is True

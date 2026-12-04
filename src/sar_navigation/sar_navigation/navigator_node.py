@@ -175,6 +175,7 @@ class NavigatorNode(Node):
         index = 0
         cmd_prev = (0.0, 0.0, 0.0)
         recoveries = 0
+        memory = {}                                         # follower state for this goal
         blocked_since = None
         blocked_at = None                                   # where the robot was blocked
         progress = None
@@ -275,7 +276,7 @@ class NavigatorNode(Node):
                 continue
 
             cmd, index = follow(state["path"], pose, self.points, self.cfg, index,
-                                self.velocity)
+                                self.velocity, memory)
             recent.append(cmd.reason.split(" (")[0] if not cmd.blocked else "blocked")
             self.publish_markers(cmd, pose)
             if math.hypot(pose[0] - progress[1][0], pose[1] - progress[1][1]) \

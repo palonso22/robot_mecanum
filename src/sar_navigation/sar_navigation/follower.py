@@ -14,7 +14,8 @@ Every cycle, `follow()`:
 2. **wish**: translate straight toward the carrot (forward *and* sideways speed, so no turn
    is needed to change direction), at `max_speed`, slower within `approach_dist` of the
    goal; turn toward the path's direction at the carrot (so the camera looks where the robot
-   goes), proportional to the heading error;
+   goes), proportional to the heading error, but at most `max_turn_speed` / speed while
+   translating (the drive can't swing a fast robot-frame velocity round with the turn);
 3. **candidates**, most to least like the wish: the wish; the same translation turning half
    as much, and not turning; then the same at 60 % and 30 % speed; then **hugging the path**:
    toward carrots only `close_lookaheads` ahead, and along the path's direction at the
@@ -43,8 +44,9 @@ Every cycle, `follow()`:
   when turning, plus `margin`): the wish doesn't turn, the robot only translates; turning
   with corners 2 cm from a wall corner is how it got stuck;
 - *tight* (less than `tight_turn_room` of room): the heading lines up with the path's
-  **axis, front or back**, whichever is nearer (the footprint is symmetric and a mecanum
-  robot drives backwards as well), so it never turns more than 90 degrees there; and a
+  **axis, front or back**, whichever is nearer, with `axis_hysteresis` (the footprint is
+  symmetric and a mecanum robot drives backwards as well), so it never turns much more
+  than 90 degrees there; and a
   candidate that turns must leave the robot **able to go on**: from where the turn ends, a
   `continue_check` m translation toward the carrot must keep the margin. A turn that hits
   nothing can still leave the robot diagonal in a gap with no way out (the jar_challenge's
@@ -96,6 +98,16 @@ class FollowerConfig:
     min_speed: float = 0.05           # m/s, slowest useful translation
     approach_dist: float = 0.4        # m from the goal where the speed starts to drop
     max_turn: float = 1.0             # rad/s
+    # Turning while translating: at most this speed x turn rate (m/s x rad/s), so at 0.5 m/s
+    # at most 0.5 rad/s. The command is in the robot's frame and the drive changes it at
+    # ~1 m/s^2: turning at 1 rad/s at 0.5 m/s the actual motion swung round with the robot,
+    # up to opposite the command, and the robot curled off the path in loops (generated maze
+    # 2, the return home: 3600 deg turned in 34 m). Turning on the spot is not limited.
+    max_turn_speed: float = 0.25
+    # Near walls the heading lines up with the path's axis, front or back (`tight`); the
+    # side chosen only changes once the other one is this much nearer (hysteresis; follow's
+    # `memory`): at 90 deg off, the target used to jump 180 deg back and forth.
+    axis_hysteresis: float = 0.35     # rad (20 deg)
     turn_gain: float = 1.5            # rad/s per rad of heading error
     face_path_until: float = 0.3      # m from the goal; nearer, heading is left alone
     # The heading aims at the path's direction this far ahead (further than the carrot): the
@@ -441,10 +453,12 @@ def is_safe(points, vx, vy, wz, cfg, velocity=None):
     return trajectory_clearance(pts, vx, vy, wz, cfg, velocity) >= needed(now, vx, vy, cfg)
 
 
-def follow(path, pose, points, cfg=None, start_index=0, velocity=None):
+def follow(path, pose, points, cfg=None, start_index=0, velocity=None, memory=None):
     """One control step. Returns (Command, nearest path index to start from next time).
     velocity: the robot's current (vx, vy, wz) in its frame, for the checks (see
-    trajectory_clearance); None: commands are checked as if reached at once."""
+    trajectory_clearance); None: commands are checked as if reached at once.
+    memory: a dict kept by the caller between steps of one goal (the axis side chosen near
+    walls, for its hysteresis); None: no memory."""
     cfg = cfg or FollowerConfig()
     path = np.asarray(path, dtype=float)
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
@@ -471,8 +485,19 @@ def follow(path, pose, points, cfg=None, start_index=0, velocity=None):
         heading_error, wz = 0.0, 0.0
     else:
         heading_error = wrap(path_heading - pose[2])
-        if tight and abs(heading_error) > math.pi / 2:      # the axis, backwards
-            heading_error -= math.copysign(math.pi, heading_error)
+        if tight:                                           # the axis, front or back
+            backwards = (memory or {}).get("backwards", False)
+            switch = math.pi / 2 + (cfg.axis_hysteresis if memory is not None else 0.0)
+            if backwards:
+                backwards = abs(heading_error) >= math.pi - switch
+            else:
+                backwards = abs(heading_error) > switch
+            if memory is not None:
+                memory["backwards"] = backwards
+            if backwards:
+                heading_error -= math.copysign(math.pi, heading_error)
+        elif memory is not None:
+            memory["backwards"] = False                     # away from walls: face ahead
         wz = max(-cfg.max_turn, min(cfg.max_turn, cfg.turn_gain * heading_error))
 
     # Path-hugging directions: nearer carrots, and the path's own direction where we are.
@@ -500,6 +525,9 @@ def follow(path, pose, points, cfg=None, start_index=0, velocity=None):
         speed = min(speed, cfg.tight_max_speed)
     if room < 0:
         wz = 0.0                                            # no room to turn: translate
+    if speed > 1e-6:                                        # turning while translating
+        cap = cfg.max_turn_speed / speed
+        wz = max(-cap, min(cap, wz))
     options = candidates(direction, speed, wz, heading_error, cfg, close_dirs)
     if abs(heading_error) > cfg.align_first_error:
         wish = options[0]
