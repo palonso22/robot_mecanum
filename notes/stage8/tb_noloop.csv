@@ -1,0 +1,2 @@
+run,world,odometry,tag,victims,found,missed,false_distractor,false_nothing,duplicates,victim_error_cm,home,mapping_s,back_s,driven_m,min_clearance_cm,below_2cm_s,below_5cm_s,collisions,contact_s,slam_mean_cm,slam_max_cm,lost_s,wall_precision,coverage,score,failed
+s8_tb_noloop_2_ideal,maze_gen_2,ideal,tb_noloop,3,3,0,1,0,0,6.2,True,158,213,64.9,2.6,0.0,16.0,0,0.0,8.1,18.1,0.0,0.833,0.984,2.0,False

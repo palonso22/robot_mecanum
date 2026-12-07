@@ -635,6 +635,16 @@ def generate_launch_description():
             "/cmd_vel. Resampled at random per launch, so switch it off for "
             "tests that assert an exact trajectory"),
     )
+    declare_odom_drift = DeclareLaunchArgument(
+        "odom_drift", default_value="0", choices=["0", "1", "2", "3"],
+        description=(
+            "Odometry error level (0 none; 1-3: systematic scale / yaw errors and random "
+            "walk, scripts/wheel_state_odometry.py), to test SLAM against"),
+    )
+    declare_odom_drift_seed = DeclareLaunchArgument(
+        "odom_drift_seed", default_value="1",
+        description="Seed of the odometry error (the signs of its systematic part)",
+    )
     declare_motion_profile = DeclareLaunchArgument(
         "motion_profile",
         default_value="stress",
@@ -875,8 +885,12 @@ def generate_launch_description():
 
     # Encoder-style odometry from wheel joint states remains separate from the
     # measurement-only /ground_truth/odom bridge and owns odom->base TF.
+    # odom_drift: the error of a worse odometry (scripts/wheel_state_odometry.py), to test
+    # SLAM against; 0 (default) is the plain encoder odometry.
     wheel_state_odometry = ExecuteProcess(
-        cmd=["python3", wheel_odometry_script],
+        cmd=["python3", wheel_odometry_script, "--ros-args",
+             "-p", ["odom_drift:=", LaunchConfiguration("odom_drift")],
+             "-p", ["odom_drift_seed:=", LaunchConfiguration("odom_drift_seed")]],
         output="screen",
     )
 
@@ -901,6 +915,8 @@ def generate_launch_description():
         declare_use_ros2_control,
         declare_motion_bias,
         declare_motion_profile,
+        declare_odom_drift,
+        declare_odom_drift_seed,
         declare_spawn_x,
         declare_spawn_y,
         declare_spawn_yaw,

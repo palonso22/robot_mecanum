@@ -1,0 +1,2 @@
+run,world,odometry,tag,victims,found,missed,false_distractor,false_nothing,duplicates,victim_error_cm,home,mapping_s,back_s,driven_m,min_clearance_cm,below_2cm_s,below_5cm_s,collisions,contact_s,slam_mean_cm,slam_max_cm,lost_s,wall_precision,coverage,score,failed
+s8_smoke_toolbox_3_ideal,maze_gen_3,ideal,smoke_toolbox,3,1,2,1,0,0,0.7,False,99,,,3.0,0.0,3.0,0,0.0,66.1,112.0,49.4,0.348,0.828,0.0,True

@@ -1,7 +1,7 @@
 """Record a run: what the robot senses plus the ground truth, for offline replay.
 
     ros2 run sar_bringup record_run --name maze1_stress --world maze_1_6x5 \\
-        --motion-profile stress [--bias] [--camera]
+        --motion-profile stress [--bias] [--odom-drift 2 --odom-drift-seed 1] [--camera]
 
 Creates `<bags-dir>/<YYYYmmdd_HHMMSS>_<name>/` with:
 
@@ -52,6 +52,8 @@ def main(argv=None):
     parser.add_argument("--world", default="unknown", help="world the run was recorded in")
     parser.add_argument("--motion-profile", default="unknown")
     parser.add_argument("--bias", action="store_true", help="motion_bias was enabled")
+    parser.add_argument("--odom-drift", type=int, default=0, help="odometry error level 0-3")
+    parser.add_argument("--odom-drift-seed", type=int, default=1)
     parser.add_argument("--camera", action="store_true", help="also record the RGB-D camera")
     parser.add_argument("--bags-dir", default="bags", help="parent folder (default ./bags)")
     parser.add_argument("--notes", default="", help="free text stored in run.yaml")
@@ -68,6 +70,8 @@ def main(argv=None):
         f.write(f"world: {args.world}\n")
         f.write(f"motion_profile: {args.motion_profile}\n")
         f.write(f"motion_bias: {'true' if args.bias else 'false'}\n")
+        f.write(f"odom_drift: {args.odom_drift}\n")
+        f.write(f"odom_drift_seed: {args.odom_drift_seed}\n")
         f.write(f"camera: {'true' if args.camera else 'false'}\n")
         f.write(f"git_commit: {git_commit(os.path.dirname(run_dir))}\n")
         f.write(f"notes: '{args.notes}'\n")

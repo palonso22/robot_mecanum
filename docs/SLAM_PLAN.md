@@ -171,6 +171,13 @@ What makes it real SLAM: fixing accumulated drift when the robot revisits a plac
 **Result:** a table "own vs slam_toolbox" on identical data. Decide which SLAM the rest of
 the robot runs on by default (both must stay selectable).
 
+*Done 2026-12-04, during Stage 8 ([notes/stage4_slam_toolbox.md](../notes/stage4_slam_toolbox.md)):
+live on generated mazes 2-4 with odometry drift (`odom_drift:=0..3`) instead of the Stage 0
+bags. Launch arg `slam_type:=own|toolbox`. slam_toolbox's default loop closure matched
+look-alike maze cells (1-3 m errors, 9/9 runs failed); with stricter, nearer loop search it
+completes every mission at mean 5-10 / max 9-31 cm, against our 1-2 / ≤ 8 cm. Ours stays the
+default. CPU use not measured.*
+
 ### Stage 5 — Navigation and frontier exploration on the live map (4–5 days)
 
 - `sar_bringup/config/nav2.yaml` and launch: `planner_server` (Smac 2D,
@@ -265,7 +272,8 @@ viewpoint only), back at the start, also when a time limit runs out.
 
 ### Stage 8 — Evaluation on many mazes, and parameter tuning
 
-Agreed 2026-12-02. Ours only (no slam_toolbox: Stage 4 stays optional).
+Agreed 2026-12-02. Ours only (no slam_toolbox: Stage 4 stays optional). *Later (2026-12-04)
+the comparison was done after all, on Stage 8 mazes: see Stage 4.*
 
 1. **Maze generator** (our own, `tools/worlds/`; jar_challenge only as an idea): random
    mazes on the 1 m plywood-panel grid, bigger than the official ones (7x7, 8x8) and with

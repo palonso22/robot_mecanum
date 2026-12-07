@@ -1,7 +1,8 @@
 """Stage 0: simulator + RViz showing what the robot senses and how its odometry drifts.
 
     ros2 launch sar_bringup stage0.launch.py [world:=maze_1_6x5.world]
-        [motion_profile:=ideal|stress] [motion_bias:=true] [gui:=false]
+        [motion_profile:=ideal|stress] [motion_bias:=true] [odom_drift:=0..3 odom_drift_seed:=1]
+        [gui:=false]
         [teleop:=true] [record:=true run_name:=maze1_ideal camera:=true]
         [slam:=true rviz_config:=stage2.rviz] [nav:=true] [controller:=ours] [explore:=true]
         [perception:=true] [mission:=true]
@@ -11,7 +12,8 @@
 - RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
   wheel odometry believes, green = the simulator's ground truth. `rviz_config` picks another
   file from sar_bringup/rviz (or a path), e.g. stage2.rviz for the SLAM map.
-- slam:=true: also starts our SLAM node (mecanum_slam/slam.launch.py).
+- slam:=true: also starts our SLAM node (mecanum_slam/slam.launch.py); with
+  slam_type:=toolbox, slam_toolbox instead (config/slam_toolbox.yaml).
 - rgbd_camera:=false: the simulator skips the RGB-D camera (LiDAR only). The camera is the
   most expensive sensor; without it the simulation runs much faster. Not with camera:=true.
 - camera_rate:=10: render the camera at 10 Hz instead of 30 (Stage 6), much cheaper.
@@ -51,8 +53,8 @@ def _is_true(value):
 
 def _launch(context):
     arg = {name: LaunchConfiguration(name).perform(context) for name in (
-        "world", "motion_profile", "motion_bias", "gui", "teleop", "record", "run_name",
-        "camera", "bags_dir", "rviz_config", "slam", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception", "mission",
+        "world", "motion_profile", "motion_bias", "odom_drift", "odom_drift_seed", "gui", "teleop", "record", "run_name",
+        "camera", "bags_dir", "rviz_config", "slam", "slam_type", "slam_toolbox_config", "nav", "rgbd_camera", "explore", "camera_rate", "controller", "perception", "mission",
         "time_limit", "expected_victims")}
     jar = get_package_share_directory("jar_bringup")
     sar = get_package_share_directory("sar_bringup")
@@ -67,6 +69,8 @@ def _launch(context):
                 "world": arg["world"],
                 "motion_profile": arg["motion_profile"],
                 "motion_bias": arg["motion_bias"],
+                "odom_drift": arg["odom_drift"],
+                "odom_drift_seed": arg["odom_drift_seed"],
                 "rgbd_camera": arg["rgbd_camera"],
                 "camera_rate": arg["camera_rate"],
                 "gui": arg["gui"],
@@ -94,7 +98,14 @@ def _launch(context):
         )]),
     ]
 
-    if _is_true(arg["slam"]):
+    if _is_true(arg["slam"]) and arg["slam_type"] == "toolbox":
+        # slam_toolbox in place of ours: same /map and TF map -> odom; no /slam/pose or
+        # /slam/keyframes (victims then stay where they were placed in map).
+        actions.append(Node(
+            package="slam_toolbox", executable="async_slam_toolbox_node", name="slam_toolbox",
+            output="screen", parameters=[arg["slam_toolbox_config"] or
+                                         os.path.join(sar, "config", "slam_toolbox.yaml")]))
+    elif _is_true(arg["slam"]):
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory("mecanum_slam"), "launch", "slam.launch.py")),
@@ -149,6 +160,8 @@ def _launch(context):
                "--motion-profile", arg["motion_profile"], "--bags-dir", arg["bags_dir"]]
         if _is_true(arg["motion_bias"]):
             cmd.append("--bias")
+        if arg["odom_drift"] != "0":
+            cmd += ["--odom-drift", arg["odom_drift"], "--odom-drift-seed", arg["odom_drift_seed"]]
         if _is_true(arg["camera"]):
             cmd.append("--camera")
         actions.append(ExecuteProcess(cmd=cmd, output="screen", sigterm_timeout="20"))
@@ -164,6 +177,10 @@ def generate_launch_description():
                               description="Wheel contact physics: ideal or stress (slip)"),
         DeclareLaunchArgument("motion_bias", default_value="false",
                               description="Uncalibrated-motor drift model"),
+        DeclareLaunchArgument("odom_drift", default_value="0",
+                              description="Odometry error level 0-3, to test SLAM against"),
+        DeclareLaunchArgument("odom_drift_seed", default_value="1",
+                              description="Seed of the odometry error"),
         DeclareLaunchArgument("gui", default_value="true", description="Gazebo window"),
         DeclareLaunchArgument("teleop", default_value="false",
                               description="Keyboard teleop in its own xterm"),
@@ -178,7 +195,13 @@ def generate_launch_description():
         DeclareLaunchArgument("rviz_config", default_value="stage0.rviz",
                               description="RViz file in sar_bringup/rviz, or an absolute path"),
         DeclareLaunchArgument("slam", default_value="false",
-                              description="Also start our SLAM node (mecanum_slam)"),
+                              description="Also start a SLAM (slam_type)"),
+        DeclareLaunchArgument("slam_type", default_value="own", choices=["own", "toolbox"],
+                              description="own: our mecanum_slam; toolbox: slam_toolbox "
+                                          "(config/slam_toolbox.yaml)"),
+        DeclareLaunchArgument("slam_toolbox_config", default_value="",
+                              description="slam_toolbox parameters file (default: "
+                                          "config/slam_toolbox.yaml)"),
         DeclareLaunchArgument("rgbd_camera", default_value="true",
                               description="Simulate the RGB-D camera (false: LiDAR only)"),
         DeclareLaunchArgument("nav", default_value="false",

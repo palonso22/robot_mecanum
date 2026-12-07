@@ -1,0 +1,9 @@
+run,world,odometry,tag,victims,found,missed,false_distractor,false_nothing,duplicates,victim_error_cm,home,mapping_s,back_s,driven_m,min_clearance_cm,below_2cm_s,below_5cm_s,collisions,contact_s,slam_mean_cm,slam_max_cm,lost_s,wall_precision,coverage,score,failed
+s8_cmp_toolbox_2_ideal,maze_gen_2,ideal,cmp_toolbox,3,0,3,0,0,0,,False,43,,,3.8,0.0,0.9,0,0.0,103.2,228.1,11.6,0.272,0.4,0.0,True
+s8_cmp_toolbox_4_ideal,maze_gen_4,ideal,cmp_toolbox,3,2,1,1,0,0,2.4,False,59,,,3.0,0.0,13.1,0,0.0,114.6,291.2,11.0,0.287,0.451,1.0,True
+s8_cmp_toolbox_2_drift2,maze_gen_2,ideal+drift2,cmp_toolbox,3,0,3,0,0,0,,False,43,,,10.9,0.0,0.0,0,0.0,97.2,229.4,10.4,0.272,0.399,0.0,True
+s8_cmp_toolbox_2_drift3,maze_gen_2,ideal+drift3,cmp_toolbox,3,0,3,0,0,0,,False,56,,,3.2,0.0,2.4,0,0.0,84.9,221.8,10.3,0.269,0.389,0.0,True
+s8_cmp_toolbox_3_drift2,maze_gen_3,ideal+drift2,cmp_toolbox,3,2,1,0,0,0,14.1,False,119,,,2.6,0.0,17.5,0,0.0,59.0,103.8,53.5,0.341,0.846,2.0,True
+s8_cmp_toolbox_3_drift3,maze_gen_3,ideal+drift3,cmp_toolbox,3,1,2,0,0,0,5.2,False,52,,,6.2,0.0,0.0,0,0.0,103.0,218.5,14.1,0.33,0.672,1.0,True
+s8_cmp_toolbox_4_drift2,maze_gen_4,ideal+drift2,cmp_toolbox,3,2,1,1,0,0,5.0,False,57,,,2.9,0.0,10.6,0,0.0,111.1,270.4,11.7,0.244,0.387,1.0,True
+s8_cmp_toolbox_4_drift3,maze_gen_4,ideal+drift3,cmp_toolbox,3,2,1,1,0,0,12.8,False,111,,,2.7,0.0,26.2,0,0.0,88.9,301.2,11.2,0.224,0.479,1.0,True

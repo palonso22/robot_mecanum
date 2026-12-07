@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-humble-teleop-twist-keyboard \
     ros-humble-tf-transformations \
     ros-humble-tf2-tools \
+    ros-humble-slam-toolbox \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user setup with matching host UID/GID. Reuse an existing numeric

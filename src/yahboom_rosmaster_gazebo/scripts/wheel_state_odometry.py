@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
-"""Publish mecanum odometry from wheel joint positions."""
+"""Publish mecanum odometry from wheel joint positions.
+
+`odom_drift` (0-3, default 0: none) adds the error of a worse odometry, to test SLAM against
+(SLAM plan, Stage 8). The wheel encoders here measure the simulated wheels exactly, and the
+only error left is wheel slip (motion_profile), so SLAM never had much to correct. Per
+launch, from `odom_drift_seed`, a **systematic** error with a fixed size per level and a
+random sign: forward and sideways scale, rotation scale, and (level 3) a heading bias per
+metre driven; then every step a **random walk**, Gaussian, its standard deviation growing
+with the square root of the distance and rotation of the step. The pose, the TF and the
+twist all carry it, as a real odometry's error would. See DRIFT_LEVELS.
+"""
 
 import math
+import random
 
 import rclpy
 from geometry_msgs.msg import TransformStamped
@@ -13,6 +24,50 @@ from tf2_ros import TransformBroadcaster
 
 POSE_COVARIANCE_DIAGONAL = (0.001, 0.001, 0.001, 0.001, 0.001, 0.01)
 TWIST_COVARIANCE_DIAGONAL = (0.001, 0.001, 0.001, 0.001, 0.001, 0.01)
+
+
+# level: (scale, yaw scale, heading bias rad per m, random walk m per sqrt(m),
+#         random walk rad per sqrt(rad turned)), the scales as fractions.
+DRIFT_LEVELS = {
+    0: (0.0, 0.0, 0.0, 0.0, 0.0),
+    1: (0.02, 0.02, 0.0, 0.01, 0.01),
+    2: (0.05, 0.05, 0.0, 0.02, 0.02),
+    3: (0.10, 0.10, 0.02, 0.04, 0.04),
+}
+
+
+class OdometryDrift:
+    """The odometry error of one launch (see the module docstring)."""
+
+    def __init__(self, level, seed):
+        if level not in DRIFT_LEVELS:
+            raise ValueError(f"odom_drift must be one of {sorted(DRIFT_LEVELS)}, not {level}")
+        scale, yaw_scale, bias, self.walk_xy, self.walk_yaw = DRIFT_LEVELS[level]
+        self.rng = random.Random(seed)
+        sign = lambda: self.rng.choice((-1.0, 1.0))  # noqa: E731
+        self.scale_x = 1.0 + sign() * scale
+        self.scale_y = 1.0 + sign() * scale
+        self.scale_yaw = 1.0 + sign() * yaw_scale
+        self.bias = sign() * bias
+        self.level = level
+
+    def apply(self, dx, dy, dyaw):
+        """The step (robot frame) as this odometry measures it."""
+        dist = math.hypot(dx, dy)
+        dx, dy = dx * self.scale_x, dy * self.scale_y
+        dyaw = dyaw * self.scale_yaw + self.bias * dist
+        if self.walk_xy > 0.0 and dist > 0.0:
+            sd = self.walk_xy * math.sqrt(dist)
+            dx += self.rng.gauss(0.0, sd)
+            dy += self.rng.gauss(0.0, sd)
+        if self.walk_yaw > 0.0 and (dyaw or dist):
+            dyaw += self.rng.gauss(0.0, self.walk_yaw * math.sqrt(abs(dyaw) + dist))
+        return dx, dy, dyaw
+
+    def describe(self):
+        return (f"level {self.level}: scale x {self.scale_x:.3f}, y {self.scale_y:.3f}, "
+                f"yaw {self.scale_yaw:.3f}, heading bias {self.bias:+.3f} rad/m, "
+                f"random walk {self.walk_xy} m/sqrt(m), {self.walk_yaw} rad/sqrt(rad)")
 
 
 def diagonal_covariance(values):
@@ -45,6 +100,8 @@ class WheelStateOdometry(Node):
         self.declare_parameter("max_wheel_position_jump", 2.0 * math.pi)
         self.declare_parameter("odom_frame_id", "odom")
         self.declare_parameter("base_frame_id", "base_footprint")
+        self.declare_parameter("odom_drift", 0)
+        self.declare_parameter("odom_drift_seed", 1)
 
         self.front_left_joint = self.get_parameter("front_left_joint").value
         self.front_right_joint = self.get_parameter("front_right_joint").value
@@ -64,6 +121,9 @@ class WheelStateOdometry(Node):
         self.max_wheel_position_jump = float(
             self.get_parameter("max_wheel_position_jump").value)
         self.odom_frame_id = self.get_parameter("odom_frame_id").value
+        level = int(self.get_parameter("odom_drift").value)
+        self.drift = OdometryDrift(level, int(self.get_parameter("odom_drift_seed").value)) \
+            if level else None
         self.base_frame_id = self.get_parameter("base_frame_id").value
 
         self.x = 0.0
@@ -81,7 +141,8 @@ class WheelStateOdometry(Node):
             JointState, "/joint_states", self.joint_state_callback, 10)
 
         self.get_logger().info(
-            "Publishing wheel-state odometry from /joint_states to /odom")
+            "Publishing wheel-state odometry from /joint_states to /odom"
+            + (f", with drift {self.drift.describe()}" if self.drift else ""))
 
     def joint_state_callback(self, msg):
         positions = self.extract_positions(msg)
@@ -147,6 +208,10 @@ class WheelStateOdometry(Node):
             delta[self.front_right_joint] -
             delta[self.back_left_joint] +
             delta[self.back_right_joint]) / (4.0 * angular_length)
+
+        if self.drift is not None:
+            linear_x_delta, linear_y_delta, angular_delta = self.drift.apply(
+                linear_x_delta, linear_y_delta, angular_delta)
 
         midpoint_heading = self.heading + angular_delta * 0.5
         self.x += (

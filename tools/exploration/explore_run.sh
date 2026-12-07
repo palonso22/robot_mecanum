@@ -8,7 +8,7 @@
 set -m
 cd /home/alumno/robot_mecanum && source install/setup.bash && export XAUTHORITY=/tmp/.xauth_host
 # Live processes only: the container keeps dead "zombie" entries named slam_node.
-if pgrep -r R,S,D -x "slam_node|explorer_node" >/dev/null || pgrep -r R,S,D -f "^ign gazebo" >/dev/null; then
+if pgrep -r R,S,D -x "slam_node|async_slam_tool|explorer_node" >/dev/null || pgrep -r R,S,D -f "^ign gazebo" >/dev/null; then
   echo "a simulator / SLAM / explorer is already running: stop it first"; exit 1; fi
 LOG=build/explore_$2.log
 EXTRA="${@:3}"
@@ -36,7 +36,9 @@ stop_launch() {
   wait $LAUNCH 2>/dev/null
 }
 end=$((SECONDS+1500))
-until grep -q "Back at the start\|Could not get back" $LOG || [ $SECONDS -ge $end ]; do
+# "Could not get back to the start:" is the final failure; the mission's retries log
+# "Could not get back to the start; trying again" and the run goes on.
+until grep -q "Back at the start\|Could not get back to the start:" $LOG || [ $SECONDS -ge $end ]; do
   sleep 5
   # The simulator sometimes fails to start under load: the wheel controller never comes up,
   # so there is no odometry and nothing moves. Stop instead of waiting 25 minutes.

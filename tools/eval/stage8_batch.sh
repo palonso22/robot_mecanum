@@ -5,8 +5,10 @@
 # e.g. tools/eval/stage8_batch.sh baseline "1 2 3" ideal stress
 #   <tag>       label for this parameter set (CSV column `tag`, run names)
 #   <seeds>     maze seeds (tools/worlds/make_maze.py; the maze is made if it doesn't exist)
-#   odometry    ideal (default) and/or stress (motion_profile:=stress motion_bias:=true)
-# Extra launch arguments for every run (a parameter set): STAGE8_ARGS="..." in the environment.
+#   odometry    ideal (default) and/or stress (motion_profile:=stress motion_bias:=true),
+#               drift1 / drift2 / drift3 (ideal wheels, odom_drift:=1-3: a worse odometry)
+# Extra launch arguments for every run (a parameter set): STAGE8_ARGS="..." in the environment,
+# e.g. STAGE8_ARGS="slam_type:=toolbox" to run slam_toolbox instead of our SLAM.
 # Results: build/stage8/<tag>.csv; worlds: worlds/generated/maze_gen_<seed>.*
 cd /home/alumno/robot_mecanum && source install/setup.bash
 set -u                     # after sourcing: setup.bash reads unset variables
@@ -21,6 +23,7 @@ for SEED in $SEEDS; do
     case $P in
       ideal) ODO="" ;;
       stress) ODO="motion_profile:=stress motion_bias:=true" ;;
+      drift[123]) ODO="odom_drift:=${P#drift}" ;;
       *) echo "unknown odometry $P"; exit 1 ;;
     esac
     NAME=s8_${TAG}_${SEED}_$P

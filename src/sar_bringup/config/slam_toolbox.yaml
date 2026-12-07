@@ -1,0 +1,42 @@
+# slam_toolbox (online async) in place of our SLAM node, to compare the two on the same
+# runs (SLAM plan, Stage 4 / Stage 8): stage0.launch.py slam:=true slam_type:=toolbox.
+# Same interface as ours: /map (5 cm), TF map -> odom, from /scan and TF odom ->
+# base_footprint. Everything else is slam_toolbox's default for its online async mode,
+# except the loop-closure thresholds at the end.
+slam_toolbox:
+  ros__parameters:
+    use_sim_time: true
+    mode: mapping
+    odom_frame: odom
+    map_frame: map
+    base_frame: base_footprint
+    scan_topic: /scan
+    resolution: 0.05
+    # The simulated LiDAR: 1080 rays, 0.05-12 m, 10 Hz (yahboom_rosmaster_description
+    # lidar.urdf.xacro); the mazes are at most ~7 m across.
+    max_laser_range: 12.0
+    minimum_time_interval: 0.1
+    # /map for the planner and the explorer once a second, as ours publishes it.
+    map_update_interval: 1.0
+    transform_publish_period: 0.05
+    transform_timeout: 0.2
+    tf_buffer_duration: 30.0
+    # A new scan joins the graph after this much motion: the same as our keyframes
+    # (mecanum_slam lidar_odometry: 0.25 m / 0.30 rad), slam_toolbox's default is 0.5 / 0.5.
+    minimum_travel_distance: 0.25
+    minimum_travel_heading: 0.30
+    do_loop_closing: true
+    debug_logging: false
+    throttle_scans: 1
+    stack_size_to_use: 40000000
+    enable_interactive_mode: false
+    # Loop closure, stricter than the defaults (coarse 0.35, fine 0.45, chain 10, search
+    # 3.0 m, space 8.0 m). The generated mazes are 1 m cells that look alike: with the
+    # defaults slam_toolbox closed loops onto the wrong cell (jumps of 1-3 m, failed all 9
+    # live runs). Offline sweep on recorded runs (Stage 8, build/slam_toolbox/): these values
+    # gave max 9-26 cm on mazes 2-4 at drift 0/2/3, no false closures.
+    loop_match_minimum_response_coarse: 0.6
+    loop_match_minimum_response_fine: 0.7
+    loop_match_minimum_chain_size: 20
+    loop_search_maximum_distance: 2.0
+    loop_search_space_dimension: 3.0

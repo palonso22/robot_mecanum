@@ -143,6 +143,8 @@ def _launch_simulation(context):
             "rviz": "false",
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
+            "odom_drift": LaunchConfiguration("odom_drift"),
+            "odom_drift_seed": LaunchConfiguration("odom_drift_seed"),
             "rgbd_camera": LaunchConfiguration("rgbd_camera"),
             "camera_rate": LaunchConfiguration("camera_rate"),
             "use_sim_time": LaunchConfiguration("use_sim_time"),
@@ -232,6 +234,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "motion_bias", default_value="false",
             description="Enable the uncalibrated motor drift model"),
+        DeclareLaunchArgument(
+            "odom_drift", default_value="0",
+            description="Odometry error level, 0-3 (wheel_state_odometry.py)"),
+        DeclareLaunchArgument(
+            "odom_drift_seed", default_value="1", description="Seed of the odometry error"),
         DeclareLaunchArgument(
             "rgbd_camera", default_value="true",
             description="Spawn the RGB-D camera (false: LiDAR only, much less CPU)"),

@@ -48,6 +48,10 @@ def generate_launch_description():
             "ideal preserves the zero-slip baseline"
         )
     )
+    odom_drift_arg = DeclareLaunchArgument(
+        "odom_drift", default_value="0", description="Odometry error level, 0-3")
+    odom_drift_seed_arg = DeclareLaunchArgument(
+        "odom_drift_seed", default_value="1", description="Seed of the odometry error")
     motion_bias_arg = DeclareLaunchArgument(
         "motion_bias",
         default_value="false",
@@ -139,6 +143,8 @@ def generate_launch_description():
             "rviz": LaunchConfiguration("rviz"),
             "motion_profile": LaunchConfiguration("motion_profile"),
             "motion_bias": LaunchConfiguration("motion_bias"),
+            "odom_drift": LaunchConfiguration("odom_drift"),
+            "odom_drift_seed": LaunchConfiguration("odom_drift_seed"),
             "rgbd_camera": LaunchConfiguration("rgbd_camera"),
             "camera_rate": LaunchConfiguration("camera_rate"),
             "sensor_profile": LaunchConfiguration("sensor_profile"),
@@ -160,6 +166,8 @@ def generate_launch_description():
         rviz_arg,
         motion_profile_arg,
         motion_bias_arg,
+        odom_drift_arg,
+        odom_drift_seed_arg,
         rgbd_camera_arg,
         camera_rate_arg,
         sensor_profile_arg,

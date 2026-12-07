@@ -62,7 +62,8 @@ def row(run, world, reference, log=None, tag=""):
     found, false = len(v["hits"]), len(v["false"])
     sc = (found - false - COLLISION_COST * ev["collisions"]
           - NEAR_MISS_COST * ev["time_below_2cm_s"])
-    odometry = info.get("motion_profile", "?") + ("+bias" if info.get("motion_bias") else "")
+    odometry = (info.get("motion_profile", "?") + ("+bias" if info.get("motion_bias") else "")
+                + (f"+drift{info['odom_drift']}" if info.get("odom_drift") else ""))
     r = {
         "run": info.get("name", os.path.basename(os.path.normpath(run))),
         "world": os.path.splitext(os.path.basename(world))[0],
