@@ -12,9 +12,9 @@
 - RViz: rviz/stage0.rviz, fixed frame `odom`: LiDAR, robot, TF, and two paths, red = what
   wheel odometry believes, green = the simulator's ground truth. `rviz_config` picks another
   file from sar_bringup/rviz (or a path), e.g. stage2.rviz for the SLAM map.
-- slam:=true: also starts a SLAM, chosen by slam_type. Branch slam-v2 removed our first SLAM
-  (mecanum_slam, branch slam) to write a new one: for now slam_type:=toolbox (slam_toolbox,
-  config/slam_toolbox.yaml) is the only choice.
+- slam:=true: also starts a SLAM, chosen by slam_type: toolbox (default; slam_toolbox,
+  config/slam_toolbox.yaml) or v2 (our new SLAM, package slam_v2, being written on branch
+  slam-v2; the first one, mecanum_slam, is on branch slam).
 - rgbd_camera:=false: the simulator skips the RGB-D camera (LiDAR only). The camera is the
   most expensive sensor; without it the simulation runs much faster. Not with camera:=true.
 - camera_rate:=10: render the camera at 10 Hz instead of 30 (Stage 6), much cheaper.
@@ -106,6 +106,12 @@ def _launch(context):
             package="slam_toolbox", executable="async_slam_toolbox_node", name="slam_toolbox",
             output="screen", parameters=[arg["slam_toolbox_config"] or
                                          os.path.join(sar, "config", "slam_toolbox.yaml")]))
+    elif _is_true(arg["slam"]) and arg["slam_type"] == "v2":
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory("slam_v2"), "launch", "slam.launch.py")),
+            launch_arguments={"use_sim_time": "true"}.items(),
+        ))
 
     if _is_true(arg["nav"]):
         actions.append(IncludeLaunchDescription(
@@ -191,8 +197,9 @@ def generate_launch_description():
                               description="RViz file in sar_bringup/rviz, or an absolute path"),
         DeclareLaunchArgument("slam", default_value="false",
                               description="Also start a SLAM (slam_type)"),
-        DeclareLaunchArgument("slam_type", default_value="toolbox", choices=["toolbox"],
-                              description="toolbox: slam_toolbox (config/slam_toolbox.yaml)"),
+        DeclareLaunchArgument("slam_type", default_value="toolbox", choices=["toolbox", "v2"],
+                              description="toolbox: slam_toolbox (config/slam_toolbox.yaml); "
+                                          "v2: our new SLAM (slam_v2)"),
         DeclareLaunchArgument("slam_toolbox_config", default_value="",
                               description="slam_toolbox parameters file (default: "
                                           "config/slam_toolbox.yaml)"),
