@@ -1,5 +1,5 @@
 # Stage 3: our SLAM node with pose graph and loop closure.
-# Fixed frame `map` (published by mecanum_slam). /map = the node's occupancy grid (rebuilt
+# Fixed frame `map` (published by the SLAM). /map = the node's occupancy grid (rebuilt
 # from the corrected keyframes after loop closures), yellow = LiDAR scan, arrow = /slam/pose,
 # /slam/graph = keyframes (blue dots), sequential edges (blue), loop closures (magenta).
 Panels:

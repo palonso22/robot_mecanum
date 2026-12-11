@@ -1,5 +1,5 @@
 # Nav2 on our SLAM (Stage 5). No map_server and no AMCL: the global costmap's static layer
-# subscribes to the live /map from mecanum_slam, and map -> odom comes from SLAM too.
+# subscribes to the live /map from the SLAM, and map -> odom comes from SLAM too.
 #
 # Starting point: jar_challenge's src/equipo_jar/params/nav2.yaml (Smac 2D + Regulated Pure
 # Pursuit, tuned for this robot). Changes:

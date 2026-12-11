@@ -1,7 +1,7 @@
 """ROS node: autonomous exploration (Stage 5c). Frontiers on the live SLAM map -> Nav2 goals.
 
 Inputs:
-- `/map` (nav_msgs/OccupancyGrid, transient local) from mecanum_slam;
+- `/map` (nav_msgs/OccupancyGrid, transient local) from the SLAM;
 - TF `map -> base_footprint` (SLAM's map -> odom on top of odometry): where the robot is;
 - Nav2's `navigate_to_pose` action.
 

@@ -24,7 +24,6 @@
   <exec_depend>sar_navigation</exec_depend>
   <exec_depend>sar_perception</exec_depend>
   <exec_depend>sar_mission</exec_depend>
-  <exec_depend>mecanum_slam</exec_depend>
   <exec_depend>slam_toolbox</exec_depend>
   <exec_depend>yahboom_rosmaster_gazebo</exec_depend>
   <!-- Stage 5: navigation -->

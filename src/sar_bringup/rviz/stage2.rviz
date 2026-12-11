@@ -1,5 +1,5 @@
 # Stage 2: the map our SLAM node builds, live.
-# Fixed frame `map` (published by mecanum_slam). /map = the node's occupancy grid,
+# Fixed frame `map` (published by the SLAM). /map = the node's occupancy grid,
 # yellow = LiDAR scan, arrow = /slam/pose. Sensor displays use Best Effort.
 Panels:
 - Class: rviz_common/Displays

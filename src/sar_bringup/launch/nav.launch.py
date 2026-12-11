@@ -4,7 +4,7 @@
 
 Starts planner_server (Smac 2D), controller_server (Regulated Pure Pursuit),
 behavior_server (spin, back up, wait), bt_navigator and a lifecycle manager that brings them
-up. There is no map_server and no AMCL: the global costmap reads /map from mecanum_slam and
+up. There is no map_server and no AMCL: the global costmap reads /map from the SLAM and
 map -> odom comes from SLAM, so start SLAM first (stage0.launch.py slam:=true nav:=true does
 both). The controller publishes /cmd_vel: don't run keyboard teleop at the same time, it
 publishes /cmd_vel continuously and the two would fight.

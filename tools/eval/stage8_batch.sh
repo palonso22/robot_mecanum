@@ -8,7 +8,7 @@
 #   odometry    ideal (default) and/or stress (motion_profile:=stress motion_bias:=true),
 #               drift1 / drift2 / drift3 (ideal wheels, odom_drift:=1-3: a worse odometry)
 # Extra launch arguments for every run (a parameter set): STAGE8_ARGS="..." in the environment,
-# e.g. STAGE8_ARGS="slam_type:=toolbox" to run slam_toolbox instead of our SLAM.
+# e.g. STAGE8_ARGS="slam_toolbox_config:=<file>" for other slam_toolbox parameters.
 # Results: build/stage8/<tag>.csv; worlds: worlds/generated/maze_gen_<seed>.*
 cd /home/alumno/robot_mecanum && source install/setup.bash
 set -u                     # after sourcing: setup.bash reads unset variables
