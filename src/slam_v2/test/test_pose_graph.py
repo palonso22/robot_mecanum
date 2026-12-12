@@ -1,6 +1,47 @@
 import numpy as np
 
-from slam_v2.pose_graph import pose_error
+from slam_v2.pose_graph import PoseGraph, pose_error
+
+
+def test_new_graph_is_empty():
+    g = PoseGraph()
+    assert g.poses == [] and g.edges == []
+
+
+def test_add_node_returns_consecutive_indices():
+    g = PoseGraph()
+    assert [g.add_node([0, 0, 0]), g.add_node([1, 0, 0]), g.add_node([2, 0, 0])] == [0, 1, 2]
+    assert len(g.poses) == 3
+
+
+def test_add_node_stores_the_pose_as_a_float_array():
+    g = PoseGraph()
+    i = g.add_node([1, 2, 0])                      # a list of ints
+    assert isinstance(g.poses[i], np.ndarray)
+    assert g.poses[i].dtype == float
+    assert np.allclose(g.poses[i], [1, 2, 0])
+
+
+def test_add_edge_stores_the_constraint():
+    g = PoseGraph()
+    a, b = g.add_node([0, 0, 0]), g.add_node([1, 0, 0])
+    z, omega = np.array([1.0, 0.0, 0.0]), np.diag([100.0, 100.0, 400.0])
+    g.add_edge(a, b, z, omega)
+    assert len(g.edges) == 1
+    i, j, z_stored, omega_stored = g.edges[0]
+    assert (i, j) == (a, b)
+    assert np.allclose(z_stored, z) and np.allclose(omega_stored, omega)
+
+
+def test_edges_keep_their_order():
+    g = PoseGraph()
+    for _ in range(3):
+        g.add_node([0, 0, 0])
+    omega = np.eye(3)
+    g.add_edge(0, 1, np.array([1.0, 0, 0]), omega)    # odometry
+    g.add_edge(1, 2, np.array([1.0, 0, 0]), omega)    # odometry
+    g.add_edge(0, 2, np.array([2.0, 0, 0]), omega)    # loop closure
+    assert [(i, j) for i, j, _, _ in g.edges] == [(0, 1), (1, 2), (0, 2)]
 
 
 def test_error_is_zero_when_consistent():
