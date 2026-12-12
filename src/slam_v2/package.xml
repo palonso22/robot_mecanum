@@ -17,6 +17,7 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ros2bag</exec_depend>  <!-- replay.launch.py plays recordings -->
   <exec_depend>python3-numpy</exec_depend>
   <!-- scipy.spatial.cKDTree: neighbour search in preprocessing.py -->
   <exec_depend>python3-scipy</exec_depend>

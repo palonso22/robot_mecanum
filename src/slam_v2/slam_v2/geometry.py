@@ -29,3 +29,24 @@ def t2v(T):
 def normalize_angle(theta):
     """Wrap an angle to the range [-pi, pi)."""
     return (theta + np.pi) % (2 * np.pi) - np.pi
+
+def inv_pose_matrix(X):
+    R, t = X[:2, :2], X[:2, 2]
+    X_inv = np.eye(3)
+    X_inv[:2, :2] = R.T
+    X_inv[:2, 2] = -R.T @ t
+    return X_inv
+
+
+def relative_pose(pose_i, pose_j):
+    """Pose of j expressed in i's frame: t2v(X_i^-1 @ X_j)."""
+    Xi, Xj = v2t(pose_i), v2t(pose_j)
+    return t2v(inv_pose_matrix(Xi) @ Xj)
+
+
+def scan_matching_odometry(scans, points):
+    """scans:  list of Scan (for their wheel odometry)
+    points: list of preprocessed point arrays, one per scan
+
+    Returns an (N, 3) array with one estimated pose per scan.
+    """
