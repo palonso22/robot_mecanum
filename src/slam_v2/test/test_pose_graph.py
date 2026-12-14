@@ -1,5 +1,6 @@
 import numpy as np
 
+from slam_v2.geometry import normalize_angle
 from slam_v2.pose_graph import PoseGraph, pose_error
 
 
@@ -53,3 +54,20 @@ def test_error_from_exercise_3_2b():
     xi, xj = np.array([2, 1, np.pi/2]), np.array([2, 3, np.pi/2])
     e = pose_error(xi, xj, np.array([1.9, 0.1, 0]))
     assert np.allclose(e, [0.1, -0.1, 0])
+
+
+def test_square():
+    g = PoseGraph()
+    for pose in [(0, 0, 0), (1.1, 0.1, 1.6), (1.2, 1.1, 3.2), (0.1, 1.2, -1.4), (0.1, 0.1, 0.1)]:
+        g.add_node(np.array(pose))                       # noisy initial guesses
+    z = np.array([1.0, 0.0, np.pi / 2])                  # 1 m forward, then turn 90 deg
+    omega = np.eye(3) * 100
+    for i in range(4):
+        g.add_edge(i, i + 1, z, omega)
+    g.add_edge(4, 0, np.array([0.0, 0.0, 0.0]), omega)  # loop closure: node 4 = node 0
+    g.optimize()
+
+    expected = [(0, 0, 0), (1, 0, np.pi/2), (1, 1, np.pi), (0, 1, -np.pi/2), (0, 0, 0)]
+    for pose, exp in zip(g.poses, expected):
+        assert np.allclose(pose[:2], exp[:2], atol=1e-4)
+        assert abs(normalize_angle(pose[2] - exp[2])) < 1e-4

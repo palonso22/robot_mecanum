@@ -42,11 +42,3 @@ def relative_pose(pose_i, pose_j):
     """Pose of j expressed in i's frame: t2v(X_i^-1 @ X_j)."""
     Xi, Xj = v2t(pose_i), v2t(pose_j)
     return t2v(inv_pose_matrix(Xi) @ Xj)
-
-
-def scan_matching_odometry(scans, points):
-    """scans:  list of Scan (for their wheel odometry)
-    points: list of preprocessed point arrays, one per scan
-
-    Returns an (N, 3) array with one estimated pose per scan.
-    """
