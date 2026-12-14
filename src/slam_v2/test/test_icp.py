@@ -88,24 +88,24 @@ def test_no_pairs_when_everything_is_far():
 # ---------------------------------------------------------------------------
 def test_identical_scans_need_no_move():
     target = room()
-    R, t, error, converged = icp(target.copy(), target)
+    R, t, converged, inlier_ratio, rmse = icp(target.copy(), target)
     assert converged
     assert np.allclose(R, np.eye(2)) and np.allclose(t, 0.0)
-    assert error < 1e-9
+    assert inlier_ratio == 1.0 and rmse < 1e-9
 
 
 def test_recovers_a_small_robot_move():
     # The robot moved 5 degrees and 11 cm between the scans; ICP starts from no guess.
     R_true, t_true = rot(5), np.array([0.1, -0.05])
     target = room()
-    R, t, error, converged = icp(seen_from(target, R_true, t_true), target)
+    R, t, converged, inlier_ratio, rmse = icp(seen_from(target, R_true, t_true), target)
     assert converged
     # Point-to-point ICP stops within about half the point spacing (2 cm here): sliding a
     # scan along a wall by less than that doesn't change which points pair up. Hence a
     # tolerance of 0.5 degrees and 1 cm, not an exact result.
     assert abs(angle_deg(R) - 5.0) < 0.5
     assert np.linalg.norm(t - t_true) < 0.01
-    assert error < 0.02
+    assert inlier_ratio > 0.9 and rmse < 0.02
 
 
 def test_initial_guess_is_used():
@@ -114,7 +114,7 @@ def test_initial_guess_is_used():
     R_true, t_true = rot(30), np.array([0.8, 0.5])
     target = room()
     source = seen_from(target, R_true, t_true)
-    R, t, error, converged = icp(source, target, R0=rot(28), t0=np.array([0.75, 0.48]))
+    R, t, converged, inlier_ratio, rmse = icp(source, target, R0=rot(28), t0=np.array([0.75, 0.48]))
     assert converged
     assert abs(angle_deg(R) - 30.0) < 0.5
     assert np.linalg.norm(t - t_true) < 0.01
@@ -123,7 +123,7 @@ def test_initial_guess_is_used():
 def test_gives_up_with_too_few_pairs():
     target = room()
     source = target + np.array([10.0, 0.0])          # nowhere near: nothing pairs up
-    R, t, error, converged = icp(source, target)
+    R, t, converged, inlier_ratio, rmse = icp(source, target)
     assert not converged
-    assert error == np.inf
+    assert inlier_ratio == 0.0 and rmse == np.inf
     assert np.allclose(R, np.eye(2)) and np.allclose(t, 0.0)     # the guess, unchanged

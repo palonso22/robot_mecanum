@@ -1,0 +1,165 @@
+# slam_v2 replay (launch/replay.launch.py). Fixed frame `odom`, where the SLAM poses live.
+# Green = ground truth (shifted to start where the SLAM starts), orange arrows = keyframes
+# (pose graph nodes), orange lines = graph edges, white = current scan at the SLAM pose,
+# red arrow = live /slam/pose.
+Panels:
+- Class: rviz_common/Displays
+  Help Height: 70
+  Name: Displays
+  Property Tree Widget:
+    Expanded: ~
+    Splitter Ratio: 0.5
+  Tree Height: 500
+- Class: rviz_common/Views
+  Expanded:
+  - /Current View1
+  Name: Views
+  Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Alpha: 0.5
+    Cell Size: 1
+    Class: rviz_default_plugins/Grid
+    Color: 160; 160; 164
+    Enabled: true
+    Line Style:
+      Line Width: 0.03
+      Value: Lines
+    Name: Grid (1 m)
+    Normal Cell Count: 0
+    Offset: {X: 0, Y: 0, Z: 0}
+    Plane: XY
+    Plane Cell Count: 30
+    Reference Frame: <Fixed Frame>
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 40; 220; 40
+    Enabled: true
+    Line Style: Billboards
+    Line Width: 0.03
+    Name: Ground truth (green)
+    Offset: {X: 0, Y: 0, Z: 0}
+    Pose Style: None
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/ground_truth_path
+    Value: true
+  - Class: rviz_default_plugins/Marker
+    Enabled: true
+    Name: Graph edges (orange)
+    Namespaces:
+      pose_graph_edges: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/graph_edges
+    Value: true
+  - Alpha: 1
+    Arrow Length: 0.25
+    Axes Length: 0.3
+    Axes Radius: 0.01
+    Class: rviz_default_plugins/PoseArray
+    Color: 255; 140; 0
+    Enabled: true
+    Head Length: 0.07
+    Head Radius: 0.04
+    Name: Keyframes (orange arrows)
+    Shaft Length: 0.18
+    Shaft Radius: 0.015
+    Shape: Arrow (3D)
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/keyframes
+    Value: true
+  - Alpha: 1
+    Autocompute Intensity Bounds: true
+    Class: rviz_default_plugins/PointCloud2
+    Color: 255; 255; 255
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Enabled: true
+    Name: Scan at SLAM pose (white)
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 3
+    Size (m): 0.03
+    Style: Points
+    Topic:
+      Depth: 2
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/scan
+    Use Fixed Frame: true
+    Use rainbow: false
+    Value: true
+  - Alpha: 1
+    Axes Length: 1
+    Axes Radius: 0.1
+    Class: rviz_default_plugins/Pose
+    Color: 230; 40; 40
+    Enabled: true
+    Head Length: 0.12
+    Head Radius: 0.08
+    Name: SLAM pose (red)
+    Shaft Length: 0.3
+    Shaft Radius: 0.03
+    Shape: Arrow
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/pose
+    Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: odom
+    Frame Rate: 30
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Interact
+    Hide Inactive Objects: true
+  - Class: rviz_default_plugins/Measure
+    Line color: 128; 128; 0
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Angle: 0
+      Class: rviz_default_plugins/TopDownOrtho
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.01
+      Scale: 80
+      Target Frame: <Fixed Frame>
+      Value: TopDownOrtho (rviz_default_plugins)
+      X: 2.5
+      Y: 0
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 900
+  Hide Left Dock: false
+  Hide Right Dock: true
+  Views:
+    collapsed: false
+  Width: 1600
+  X: 100
+  Y: 50

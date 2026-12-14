@@ -18,6 +18,13 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros2bag</exec_depend>  <!-- replay.launch.py plays recordings -->
+  <exec_depend>rviz2</exec_depend>  <!-- replay.launch.py shows the graph and the ground truth -->
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend>
+  <!-- replay.launch.py gazebo:=true: the world, the robot model, xacro -->
+  <exec_depend>yahboom_rosmaster_gazebo</exec_depend>
+  <exec_depend>yahboom_rosmaster_description</exec_depend>
+  <exec_depend>xacro</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- scipy.spatial.cKDTree: neighbour search in preprocessing.py -->
   <exec_depend>python3-scipy</exec_depend>

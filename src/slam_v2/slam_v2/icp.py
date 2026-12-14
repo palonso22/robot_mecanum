@@ -62,21 +62,26 @@ def find_correspondences(source, target_tree, max_dist=0.5):
 
 
 def icp(source, target, R0=np.eye(2), t0=np.zeros(2),
-        max_iter=30, tol=1e-4, max_dist=0.5, min_pairs=20):
+        max_iter=30, tol=1e-4, max_dist=0.5, min_pairs=20, inlier_dist=0.10):
     """Align `source` (current scan) onto `target` (stored scan).
 
-    R0, t0: initial guess (e.g. from odometry)
+    R0, t0:       initial guess (e.g. from odometry)
+    max_dist:     pairing gate while aligning (generous, so a poor guess still finds pairs)
+    inlier_dist:  tighter gate used only to judge the final fit. With max_dist (0.5 m) every
+                  point counts as an inlier, and walls the target never saw inflate the RMSE.
 
     Returns:
-        R, t:        the final transform (source frame -> target frame)
-        mean_error:  mean distance of the final pairs (the "fitness")
-        converged:   True if the error stopped changing before max_iter
+        R, t:          the final transform (source frame -> target frame)
+        converged:     True if the error stopped changing before max_iter
+        inlier_ratio:  fraction of source points within inlier_dist of the target
+        rmse:          RMS distance of those inliers (np.inf if there are none)
     """
     tree = cKDTree(target) 
 
     R, t = R0, t0
 
     prev_error = np.inf
+    converged = False
 
     for i in range(max_iter):
 
@@ -84,7 +89,7 @@ def icp(source, target, R0=np.eye(2), t0=np.zeros(2),
 
         src_idx, target_idx, dists = find_correspondences(moved, tree, max_dist)
         if (len(dists) < min_pairs):
-            return R, t, np.inf, False
+            return R, t, False, 0.0, np.inf
 
         dR, dt = best_fit_transform(moved[src_idx], target[target_idx])
 
@@ -93,11 +98,16 @@ def icp(source, target, R0=np.eye(2), t0=np.zeros(2),
 
         mean_error =  dists.mean()
 
-        if abs(mean_error-prev_error) < tol:
-            return R, t, mean_error, True
-
+        if abs(mean_error - prev_error) < tol:
+            converged = True
+            break
         prev_error = mean_error
 
-    return R, t, prev_error, False
+    # Fit quality at the FINAL alignment
+    moved = source @ R.T + t
+    _, _, dists = find_correspondences(moved, tree, inlier_dist)
+    inlier_ratio = len(dists) / len(source)
+    rmse = np.sqrt(np.mean(dists ** 2)) if len(dists) else np.inf
+    return R, t, converged, inlier_ratio, rmse
 
             
