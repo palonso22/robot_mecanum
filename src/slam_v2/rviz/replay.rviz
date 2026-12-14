@@ -1,7 +1,8 @@
 # slam_v2 replay (launch/replay.launch.py). Fixed frame `odom`, where the SLAM poses live.
-# Green = ground truth (shifted to start where the SLAM starts), orange arrows = keyframes
-# (pose graph nodes), orange lines = graph edges, white = current scan at the SLAM pose,
-# red arrow = live /slam/pose.
+# Green line/arrow = ground truth path/pose (shifted to start where the SLAM starts); pose graph as in the first
+# SLAM: blue dots = keyframes, blue lines = sequential edges, pink lines = loop closures;
+# white = current scan at the SLAM pose; red arrow = live /slam/pose. Keyframe arrows
+# (/slam/keyframes) are in the list but off.
 Panels:
 - Class: rviz_common/Displays
   Help Height: 70
@@ -50,17 +51,19 @@ Visualization Manager:
       Reliability Policy: Reliable
       Value: /slam/ground_truth_path
     Value: true
-  - Class: rviz_default_plugins/Marker
+  - Class: rviz_default_plugins/MarkerArray
     Enabled: true
-    Name: Graph edges (orange)
+    Name: Pose graph (blue, loops pink)
     Namespaces:
-      pose_graph_edges: true
+      keyframes: true
+      loop: true
+      sequential: true
     Topic:
       Depth: 5
       Durability Policy: Volatile
       History Policy: Keep Last
       Reliability Policy: Reliable
-      Value: /slam/graph_edges
+      Value: /slam/graph
     Value: true
   - Alpha: 1
     Arrow Length: 0.25
@@ -68,7 +71,7 @@ Visualization Manager:
     Axes Radius: 0.01
     Class: rviz_default_plugins/PoseArray
     Color: 255; 140; 0
-    Enabled: true
+    Enabled: false
     Head Length: 0.07
     Head Radius: 0.04
     Name: Keyframes (orange arrows)
@@ -81,7 +84,7 @@ Visualization Manager:
       History Policy: Keep Last
       Reliability Policy: Reliable
       Value: /slam/keyframes
-    Value: true
+    Value: false
   - Alpha: 1
     Autocompute Intensity Bounds: true
     Class: rviz_default_plugins/PointCloud2
@@ -103,6 +106,25 @@ Visualization Manager:
       Value: /slam/scan
     Use Fixed Frame: true
     Use rainbow: false
+    Value: true
+  - Alpha: 1
+    Axes Length: 1
+    Axes Radius: 0.1
+    Class: rviz_default_plugins/Pose
+    Color: 40; 220; 40
+    Enabled: true
+    Head Length: 0.12
+    Head Radius: 0.08
+    Name: Ground truth pose (green)
+    Shaft Length: 0.3
+    Shaft Radius: 0.03
+    Shape: Arrow
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /slam/ground_truth_pose
     Value: true
   - Alpha: 1
     Axes Length: 1

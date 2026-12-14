@@ -1,7 +1,8 @@
 """ROS messages for watching the SLAM in RViz (nothing here changes the estimate).
 
 poses_msg:   pose graph nodes  -> PoseArray (one arrow per keyframe)
-edges_msg:   pose graph edges  -> Marker LINE_LIST (one segment per edge)
+graph_msg:   pose graph        -> MarkerArray: keyframe dots, sequential edges (blue),
+             loop closures (pink), like the first SLAM
 path_msg:    list of poses     -> Path (the ground truth line)
 cloud_msg:   2D points         -> PointCloud2 (the current scan)
 
@@ -13,7 +14,7 @@ from geometry_msgs.msg import Point, Pose, PoseArray, PoseStamped
 from nav_msgs.msg import Path
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
-from visualization_msgs.msg import Marker
+from visualization_msgs.msg import Marker, MarkerArray
 
 
 def to_pose(p):
@@ -31,17 +32,27 @@ def poses_msg(poses, frame, stamp):
     return msg
 
 
-def edges_msg(poses, edges, frame, stamp):
-    msg = Marker()
-    msg.header.frame_id, msg.header.stamp = frame, stamp
-    msg.ns, msg.id = "pose_graph_edges", 0
-    msg.type, msg.action = Marker.LINE_LIST, Marker.ADD
-    msg.pose.orientation.w = 1.0
-    msg.scale.x = 0.02                                   # line width, m
-    msg.color.r, msg.color.g, msg.color.b, msg.color.a = 1.0, 0.6, 0.0, 1.0   # orange
-    for i, j, _, _ in edges:
-        msg.points.append(Point(x=float(poses[i][0]), y=float(poses[i][1])))
-        msg.points.append(Point(x=float(poses[j][0]), y=float(poses[j][1])))
+def graph_msg(poses, edges, frame, stamp):
+    """The pose graph drawn like the first SLAM (branch `slam`): keyframes as blue dots,
+    sequential edges (i -> i+1) as thin blue lines, loop closures as pink lines."""
+    msg = MarkerArray()
+    for mid, (ns, kind, color, width) in enumerate((
+            ("keyframes", Marker.SPHERE_LIST, (0.1, 0.4, 0.9), 0.06),
+            ("sequential", Marker.LINE_LIST, (0.1, 0.4, 0.9), 0.015),
+            ("loop", Marker.LINE_LIST, (0.9, 0.1, 0.8), 0.02))):
+        m = Marker()
+        m.header.frame_id, m.header.stamp = frame, stamp
+        m.ns, m.id, m.type, m.action = ns, mid, kind, Marker.ADD
+        m.pose.orientation.w = 1.0
+        m.scale.x = m.scale.y = m.scale.z = width
+        m.color.r, m.color.g, m.color.b = color
+        m.color.a = 1.0
+        if ns == "keyframes":
+            ids = range(len(poses))
+        else:   # an edge i -> i+1 is odometry/ICP between neighbours; any other is a loop
+            ids = [q for i, j, _, _ in edges if (j != i + 1) == (ns == "loop") for q in (i, j)]
+        m.points = [Point(x=float(poses[q][0]), y=float(poses[q][1]), z=0.05) for q in ids]
+        msg.markers.append(m)
     return msg
 
 

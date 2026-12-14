@@ -37,7 +37,7 @@ from slam_v2 import viz
 from geometry_msgs.msg import PoseArray
 from nav_msgs.msg import Odometry, Path
 from sensor_msgs.msg import PointCloud2
-from visualization_msgs.msg import Marker
+from visualization_msgs.msg import MarkerArray
 
 
 
@@ -89,11 +89,12 @@ class SlamNode(Node):
 
         # for RViz (launch/replay.launch.py): graph, ground truth and current scan, all in odom
         self.keyframes_pub = self.create_publisher(PoseArray, "/slam/keyframes", 10)
-        self.edges_pub = self.create_publisher(Marker, "/slam/graph_edges", 10)
+        self.graph_pub = self.create_publisher(MarkerArray, "/slam/graph", 10)
         self.gt_path_pub = self.create_publisher(Path, "/slam/ground_truth_path", 10)
+        self.gt_pose_pub = self.create_publisher(PoseStamped, "/slam/ground_truth_pose", 10)
         self.scan_pub = self.create_publisher(PointCloud2, "/slam/scan", 10)
         self.gt_path = []            # ground-truth poses (relative to gt_first), every ~2 cm
-        self.kf_published = 0        # number of keyframes in the last published graph
+        self.graph_published = (0, 0)   # (nodes, edges) of the last published graph
 
     def on_scan(self, msg):
         self.scans += 1
@@ -134,7 +135,7 @@ class SlamNode(Node):
 
         self.publish_pose(msg.header.stamp)
         self.publish_scan(points, msg.header.stamp)
-        if len(self.graph.poses) != self.kf_published:
+        if (len(self.graph.poses), len(self.graph.edges)) != self.graph_published:
             self.publish_graph(msg.header.stamp)
 
     def report(self):
@@ -191,6 +192,10 @@ class SlamNode(Node):
             self.gt_path.append(self.gt_pose)
             self.gt_path_pub.publish(viz.path_msg(self.gt_path, self.odom_frame,
                                                   msg.header.stamp))
+            gt = PoseStamped()
+            gt.header.frame_id, gt.header.stamp = self.odom_frame, msg.header.stamp
+            gt.pose = viz.to_pose(self.gt_pose)
+            self.gt_pose_pub.publish(gt)
 
     def publish_scan(self, points, stamp):
         """The scan (base frame) drawn at the SLAM pose, so you can see if walls line up."""
@@ -200,9 +205,9 @@ class SlamNode(Node):
 
     def publish_graph(self, stamp):
         self.keyframes_pub.publish(viz.poses_msg(self.graph.poses, self.odom_frame, stamp))
-        self.edges_pub.publish(viz.edges_msg(self.graph.poses, self.graph.edges,
+        self.graph_pub.publish(viz.graph_msg(self.graph.poses, self.graph.edges,
                                              self.odom_frame, stamp))
-        self.kf_published = len(self.graph.poses)
+        self.graph_published = (len(self.graph.poses), len(self.graph.edges))
 
 
 
@@ -259,6 +264,13 @@ class SlamNode(Node):
         self.kf_odom.append(odom)
 
 
+        if self.detect_loop_closure(new):              # 2. then look for a loop closure
+            iters = self.graph.optimize()              # 3. if one was added, optimize
+            self.get_logger().info(f"graph optimized in {iters} iterations")
+            self.pose = self.graph.poses[-1].copy()    # 4. keep the scan-to-scan pose consistent
+            self.publish_graph(self.get_clock().now().to_msg())   # 5. show the corrected graph
+
+
     def match(self, points, target, guess, min_inliers=0.5, max_rmse=0.05,
               max_trans=0.3, max_rot_deg=17.0):
         """ICP from `guess`. Returns (z, ok).
@@ -312,18 +324,32 @@ class SlamNode(Node):
             return False
 
         old = np.array(self.graph.poses[: new - skip_recent])[:, :2]
-
-
-        old = np.array(self.graph.poses[: new - skip_recent])[:, :2]
         dists = np.linalg.norm(old - self.graph.poses[new][:2], axis=1)
         best_k = int(np.argmin(dists))
         if dists[best_k] > radius:
             return False
 
-        guess = relative_pose(self.graph.poses[best_k], self.graph.poses[new])
+        guess = v2t(relative_pose(self.graph.poses[best_k], self.graph.poses[new]))
+
+        R0 = guess[:2, :2]    # first 2 rows, first 2 columns → the 2×2 rotation
+        t0 = guess[:2, 2]     # first 2 rows, column 2        → [x, y], shape (2,)
 
         source = self.kf_points[new]
         target = self.kf_points[best_k]
+
+        R, t, converged, inlier_ratio, rmse = icp(source, target, R0, t0, max_dist=1.0)
+        Z = np.eye(3)
+
+        Z[:2, :2] = R
+        Z[:2, 2] = t 
+
+        ok = converged and inlier_ratio >= min_inliers and rmse <= max_rmse
+        if not ok:
+            return False
+        self.graph.add_edge(best_k, new, t2v(Z), self.LOOP_OMEGA)
+        self.get_logger().info(f"loop closure: kf {best_k} -> kf {new} "
+                               f"(inliers {inlier_ratio:.0%}, rmse {rmse * 100:.1f} cm)")
+        return True
 
 
 
